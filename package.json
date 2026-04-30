@@ -1,0 +1,15 @@
+{
+  "name": "workr-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/cli",
+    "packages/web"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=packages/web",
+    "dev:cli": "npm run dev --workspace=packages/cli",
+    "build": "npm run build --workspace=packages/web && npm run build --workspace=packages/cli",
+    "lint": "npm run lint --workspace=packages/web"
+  }
+}
