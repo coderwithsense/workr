@@ -88,11 +88,20 @@ export default function DashboardPage() {
 
   return (
     <div className="max-w-xl flex flex-col gap-8">
-      <div>
-        <h1 className="text-2xl font-bold text-white">post a job</h1>
-        <p className="text-neutral-500 text-sm mt-1">
-          Tokens lock in escrow. AI releases them on verified delivery.
-        </p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-white">post a job</h1>
+          <p className="text-neutral-500 text-sm mt-1">
+            Tokens lock in escrow. AI releases them on verified delivery.
+          </p>
+        </div>
+        <a
+          href="/dashboard/chat"
+          className="shrink-0 text-xs text-green-400 border border-green-500/40 hover:border-green-500 hover:bg-green-500/10 px-3 py-2 transition-colors inline-flex items-center gap-2"
+        >
+          <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
+          chat with agent →
+        </a>
       </div>
 
       <div className="flex flex-col gap-4">
