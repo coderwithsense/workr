@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
+import { jobsCollection } from "@/lib/db";
 import { uploadJson } from "@/lib/og/storage";
 import { serverChatComplete } from "@/lib/og/broker-server";
 import { ACCEPTANCE_CRITERIA_SYSTEM } from "@/lib/og/prompts";
 
 export const runtime = "nodejs";
+
+/* ─── helpers ─── */
 
 async function generateAcceptanceCriteria(spec: {
   title: string;
@@ -16,10 +19,7 @@ async function generateAcceptanceCriteria(spec: {
       { role: "system", content: ACCEPTANCE_CRITERIA_SYSTEM },
       {
         role: "user",
-        content: `Title: ${spec.title}
-Description: ${spec.description}
-Skills: ${spec.skills.join(", ")}
-Reward: ${spec.reward} 0G`,
+        content: `Title: ${spec.title}\nDescription: ${spec.description}\nSkills: ${spec.skills.join(", ")}\nReward: ${spec.reward} 0G`,
       },
     ],
     jsonMode: true,
@@ -36,9 +36,8 @@ Reward: ${spec.reward} 0G`,
   }
 }
 
-// In-memory index. The canonical record lives on 0G Storage; this is just
-// what /api/jobs GET reads to render the listing page until we wire a real DB.
-const jobs: any[] = [
+/** Seed jobs that are inserted once if the collection is empty. */
+const SEED_JOBS = [
   {
     id: "JOB001",
     title: "Audit ERC-20 Staking Contract",
@@ -80,20 +79,33 @@ const jobs: any[] = [
   },
 ];
 
+async function ensureSeeded() {
+  const col = await jobsCollection();
+  const count = await col.countDocuments();
+  if (count === 0) {
+    await col.insertMany(SEED_JOBS);
+    console.log("[jobs] seeded 3 default jobs");
+  }
+}
+
+/* ─── routes ─── */
+
 export async function GET(req: NextRequest) {
+  const col = await jobsCollection();
+  await ensureSeeded();
+
   const { searchParams } = new URL(req.url);
   const skillsParam = searchParams.get("skills");
 
-  let result = jobs.filter((j) => j.status === "open");
-
+  const filter: any = { status: "open" };
   if (skillsParam) {
     const filterSkills = skillsParam.split(",").map((s) => s.trim().toLowerCase());
-    result = result.filter((j) =>
-      j.skills.some((s: string) => filterSkills.includes(s.toLowerCase()))
-    );
+    filter.skills = { $elemMatch: { $in: filterSkills } };
   }
 
-  return NextResponse.json({ jobs: result, total: result.length });
+  const jobs = await col.find(filter).sort({ createdAt: -1 }).toArray();
+
+  return NextResponse.json({ jobs, total: jobs.length });
 }
 
 export async function POST(req: NextRequest) {
@@ -105,8 +117,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
     }
 
+    const col = await jobsCollection();
+    const count = await col.countDocuments();
+
     const baseJob = {
-      id: `JOB${String(jobs.length + 1).padStart(3, "0")}`,
+      id: `JOB${String(count + 1).padStart(3, "0")}`,
       title,
       description,
       skills,
@@ -118,8 +133,7 @@ export async function POST(req: NextRequest) {
       createdAt: new Date().toISOString(),
     };
 
-    // Best-effort: ask 0G Compute for acceptance criteria. Don't block the
-    // post on it — if the router is unreachable we still want the job listed.
+    // Best-effort: ask 0G Compute for acceptance criteria.
     let acceptanceCriteria: string[] = [];
     try {
       acceptanceCriteria = await generateAcceptanceCriteria({
@@ -132,8 +146,7 @@ export async function POST(req: NextRequest) {
       console.warn("[jobs] acceptance criteria gen failed:", (e as Error).message);
     }
 
-    // Best-effort: persist canonical spec on 0G Storage. Same rationale —
-    // listing should still work in dev even without OG_PRIVATE_KEY set.
+    // Best-effort: persist canonical spec on 0G Storage.
     let specRootHash: string | null = null;
     try {
       const r = await uploadJson({ ...baseJob, acceptanceCriteria });
@@ -143,9 +156,7 @@ export async function POST(req: NextRequest) {
     }
 
     const newJob = { ...baseJob, acceptanceCriteria, specRootHash };
-    jobs.push(newJob);
-
-    // TODO: Lock tokens in 0G Chain escrow contract (specRootHash → escrow.lock)
+    await col.insertOne(newJob);
 
     return NextResponse.json({ job: newJob }, { status: 201 });
   } catch (e: any) {

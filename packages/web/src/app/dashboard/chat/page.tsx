@@ -33,6 +33,13 @@ const EMPTY: Draft = {
   clientWallet: "",
 };
 
+const GREETING_CHIPS = [
+  "audit my staking contract, 500 0G",
+  "build a landing page, 200 0G",
+  "write docs for my protocol",
+  "deploy a subgraph for NFTs",
+];
+
 export default function ChatJobPage() {
   const { address, signer, connect, ready } = useWallet();
 
@@ -43,12 +50,8 @@ export default function ChatJobPage() {
     {
       id: "m0",
       role: "agent",
-      text: "hi — i'm the workr agent. tell me in plain english what you need built and what your budget is.",
-      chips: [
-        "i need a landing page, budget 1 0G",
-        "audit my staking contract, 500 0G",
-        "build a subgraph for my NFT market",
-      ],
+      text: "hey! i'm the workr agent. tell me what you need built and your budget, and i'll turn it into a job spec.\n\ntry one of these or just describe your project:",
+      chips: GREETING_CHIPS,
     },
   ]);
   const [draft, setDraft] = useState<Draft>(EMPTY);
@@ -59,12 +62,19 @@ export default function ChatJobPage() {
   const [err, setErr] = useState<string | null>(null);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
     scrollerRef.current?.scrollTo({
       top: scrollerRef.current.scrollHeight,
       behavior: "smooth",
     });
   }, [messages, busy]);
+
+  // Auto-focus input after agent replies
+  useEffect(() => {
+    if (!busy && inputRef.current) inputRef.current.focus();
+  }, [busy]);
 
   // Build broker once we have a signer; pull saved provider.
   useEffect(() => {
@@ -87,7 +97,7 @@ export default function ChatJobPage() {
     };
   }, [signer]);
 
-  /* ── helpers ── */
+  /* helpers */
 
   const ready_to_chat = !!broker && !!providerAddr;
 
@@ -105,6 +115,19 @@ export default function ChatJobPage() {
       !!d.clientName &&
       /^0x[0-9a-fA-F]{4,}$/.test(d.clientWallet)
     );
+  }
+
+  /** Count how many fields are filled */
+  function filledCount(d: Draft): number {
+    let c = 0;
+    if (d.title) c++;
+    if (d.description) c++;
+    if (d.skills.length > 0) c++;
+    if (d.reward) c++;
+    if (d.deadline) c++;
+    if (d.clientName) c++;
+    if (/^0x[0-9a-fA-F]{4,}$/.test(d.clientWallet)) c++;
+    return c;
   }
 
   async function turn(userText: string) {
@@ -127,7 +150,7 @@ export default function ChatJobPage() {
 
     const messagesToSend: OgMsg[] = [
       { role: "system", content: POSTING_AGENT_SYSTEM },
-      { role: "system", content: `Current draft: ${JSON.stringify(seedDraft)}` },
+      { role: "system", content: `Current draft state: ${JSON.stringify(seedDraft)}\nConnected wallet: ${address || "none"}\nFields filled: ${filledCount(seedDraft)}/7` },
       ...history,
       { role: "user", content: userText },
     ];
@@ -138,22 +161,59 @@ export default function ChatJobPage() {
         temperature: 0.2,
         max_tokens: 600,
       });
-      let parsed: any = {};
+      let parsed: any = null;
       try {
         parsed = JSON.parse(content);
       } catch {
-        parsed = { reply: "sorry, can you say that again?", patch: {}, ready: false };
+        // Try to extract JSON from markdown fences
+        const match = content.match(/```(?:json)?\s*([\s\S]*?)```/);
+        if (match) {
+          try { parsed = JSON.parse(match[1]); } catch { /* fall through */ }
+        }
       }
+
+      // Guard: JSON.parse("null") returns null, and bad models may return
+      // non-object values. Normalize to a safe object.
+      if (!parsed || typeof parsed !== "object") {
+        parsed = {
+          reply: content || "hmm, let me try again. could you rephrase that?",
+          patch: {},
+          ready: false,
+          chips: ["start over"],
+        };
+      }
+
       const patch: Partial<Draft> = parsed.patch ?? {};
       const next: Draft = { ...seedDraft, ...patch };
       setDraft(next);
-      pushMsg("agent", parsed.reply ?? "", parsed.chips);
+
+      // Guard against empty reply
+      const replyText = (parsed.reply ?? "").trim()
+        || "got it, updating the spec. anything else you'd like to change?";
+
+      // Build contextual chips if the model didn't provide good ones
+      let chips = parsed.chips;
+      if (!chips || chips.length === 0) {
+        chips = getContextualChips(next, parsed.ready);
+      }
+
+      pushMsg("agent", replyText, chips);
     } catch (e: any) {
       setErr(e.message);
-      pushMsg("agent", "couldn't reach the inference provider. check /profile.");
+      pushMsg("agent", "couldn't reach the inference provider. make sure you've set up a provider on your profile page.", ["go to profile", "try again"]);
     } finally {
       setBusy(false);
     }
+  }
+
+  /** Generate fallback chips based on what's missing in the draft */
+  function getContextualChips(d: Draft, isReady: boolean): string[] {
+    if (isReady) return ["looks good, post it", "change the reward", "edit description"];
+    // Only show greeting chips on the very first message, never mid-conversation
+    if (!d.reward) return ["100 0G", "250 0G", "500 0G", "1000 0G"];
+    if (!d.deadline) return ["3 days", "1 week", "2 weeks", "1 month"];
+    if (!d.clientName) return ["use my wallet name", "skip for now"];
+    return [];
   }
 
   function handleSend(text: string) {
@@ -161,6 +221,15 @@ export default function ChatJobPage() {
     if (!t || busy) return;
     setInput("");
     pushMsg("user", t);
+    // Handle meta-commands from chips
+    if (t === "go to profile") {
+      window.location.href = "/profile";
+      return;
+    }
+    if (t === "start over") {
+      reset();
+      return;
+    }
     void turn(t);
   }
 
@@ -178,7 +247,8 @@ export default function ChatJobPage() {
       setPostedId(data.job?.id ?? null);
       pushMsg(
         "agent",
-        `✓ job posted as ${data.job?.id}. workers can pick it up via the cli.`,
+        `job posted as ${data.job?.id}! workers can now see it on the jobs board and pick it up via the cli.\n\nnice work. want to post another one?`,
+        ["post another job", "view all jobs"],
       );
     } catch (e: any) {
       setErr(e.message);
@@ -189,14 +259,23 @@ export default function ChatJobPage() {
 
   function reset() {
     setMessages([
-      { id: "m0", role: "agent", text: "fresh slate. what do you need built?" },
+      {
+        id: "m0",
+        role: "agent",
+        text: "fresh start! what do you need built?",
+        chips: GREETING_CHIPS,
+      },
     ]);
     setDraft(EMPTY);
     setPostedId(null);
     setErr(null);
   }
 
-  /* ── render ── */
+  /* progress bar */
+  const progress = filledCount(draft);
+  const progressPct = Math.round((progress / 7) * 100);
+
+  /* render */
 
   return (
     <div className="flex flex-col gap-6 -mt-4">
@@ -214,50 +293,68 @@ export default function ChatJobPage() {
           href="/dashboard"
           className="text-xs text-neutral-500 hover:text-green-400 border border-neutral-800 hover:border-green-500 px-3 py-2 transition-colors"
         >
-          use form instead →
+          use form instead &rarr;
         </a>
       </div>
 
       {/* setup gate */}
       {ready && !address && (
         <SetupGate>
-          <p>connect your wallet to start. inference is paid per call from your wallet.</p>
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-green-500/10 border border-green-500/30 grid place-items-center text-green-400 text-lg">
+              &#x1f511;
+            </div>
+            <div>
+              <p className="text-sm font-medium text-white">connect your wallet to start</p>
+              <p className="text-xs text-neutral-500">inference is paid per call from your wallet</p>
+            </div>
+          </div>
           <button
             onClick={connect}
             className="bg-green-500 hover:bg-green-400 text-black font-bold px-5 py-2 text-sm self-start"
           >
-            connect wallet →
+            connect wallet &rarr;
           </button>
         </SetupGate>
       )}
       {ready && address && !providerAddr && (
         <SetupGate>
-          <p>
-            you haven&apos;t picked a 0G compute provider yet. set one up on your{" "}
-            <a className="text-green-400 underline" href="/profile">
-              profile
-            </a>
-            .
-          </p>
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-yellow-500/10 border border-yellow-500/30 grid place-items-center text-yellow-400 text-lg">
+              &#x26A0;
+            </div>
+            <div>
+              <p className="text-sm font-medium text-white">no compute provider selected</p>
+              <p className="text-xs text-neutral-500">
+                set one up on your{" "}
+                <a className="text-green-400 underline" href="/profile">
+                  profile page
+                </a>{" "}
+                first
+              </p>
+            </div>
+          </div>
         </SetupGate>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-[1fr,340px] gap-6">
-        {/* ── chat column ── */}
+        {/* chat column */}
         <div className="border border-neutral-800 bg-neutral-900/40 flex flex-col h-[640px]">
-          <div className="flex items-center gap-2 px-4 py-2 border-b border-neutral-800 text-xs">
+          {/* header with status */}
+          <div className="flex items-center gap-2 px-4 py-2.5 border-b border-neutral-800">
             <span
               className={`w-2 h-2 rounded-full ${
                 ready_to_chat ? "bg-green-400 animate-pulse" : "bg-neutral-700"
               }`}
             />
-            <span className="text-neutral-500">workr-agent</span>
-            <span className="text-neutral-700 ml-auto">
+            <span className="text-xs font-medium text-neutral-300">workr-agent</span>
+            <span className="text-[10px] text-neutral-700 ml-auto">
               {address ? shortAddr(address) : "no wallet"}
-              {providerAddr ? ` · ${shortAddr(providerAddr)}` : ""}
+              {providerAddr ? ` \u00B7 ${shortAddr(providerAddr)}` : ""}
             </span>
           </div>
 
+          {/* messages */}
           <div ref={scrollerRef} className="flex-1 overflow-y-auto p-5 flex flex-col gap-4">
             {messages.map((m) => (
               <Bubble
@@ -270,17 +367,42 @@ export default function ChatJobPage() {
             {busy && <TypingDots />}
           </div>
 
-          <div className="border-t border-neutral-800 p-3 flex gap-2">
+          {/* input area */}
+          <div className="border-t border-neutral-800 p-3 flex flex-col gap-2">
+            {/* progress indicator */}
+            {progress > 0 && !postedId && (
+              <div className="flex items-center gap-3 px-1">
+                <div className="flex-1 h-1 bg-neutral-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-green-500 rounded-full transition-all duration-500 ease-out"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+                <span className="text-[10px] text-neutral-600 shrink-0">
+                  {progress}/7 fields
+                </span>
+              </div>
+            )}
+
             {postedId ? (
-              <button
-                onClick={reset}
-                className="bg-green-500 hover:bg-green-400 text-black font-bold px-4 py-2 text-sm"
-              >
-                post another job →
-              </button>
+              <div className="flex gap-2">
+                <button
+                  onClick={reset}
+                  className="bg-green-500 hover:bg-green-400 text-black font-bold px-4 py-2 text-sm"
+                >
+                  post another job &rarr;
+                </button>
+                <a
+                  href="/jobs"
+                  className="border border-neutral-700 hover:border-green-500 text-neutral-300 hover:text-green-400 px-4 py-2 text-sm transition-colors"
+                >
+                  view all jobs
+                </a>
+              </div>
             ) : (
-              <>
+              <div className="flex gap-2">
                 <input
+                  ref={inputRef}
                   type="text"
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
@@ -291,24 +413,24 @@ export default function ChatJobPage() {
                     }
                   }}
                   placeholder={
-                    ready_to_chat ? "describe the work…" : "set up inference on /profile first"
+                    ready_to_chat ? "describe what you need built..." : "set up inference on /profile first"
                   }
                   disabled={busy || !ready_to_chat}
-                  className="flex-1 bg-[#0a0a0a] border border-neutral-800 focus:border-green-500 text-neutral-200 px-4 py-2 text-sm focus:outline-none disabled:opacity-50"
+                  className="flex-1 bg-[#0a0a0a] border border-neutral-800 focus:border-green-500 text-neutral-200 px-4 py-2.5 text-sm focus:outline-none disabled:opacity-50 placeholder:text-neutral-700"
                 />
                 <button
                   onClick={() => handleSend(input)}
                   disabled={!input.trim() || busy || !ready_to_chat}
-                  className="bg-green-500 hover:bg-green-400 disabled:opacity-30 text-black font-bold px-4 py-2 text-sm"
+                  className="bg-green-500 hover:bg-green-400 disabled:opacity-30 text-black font-bold px-5 py-2.5 text-sm transition-colors"
                 >
-                  send →
+                  send &rarr;
                 </button>
-              </>
+              </div>
             )}
           </div>
         </div>
 
-        {/* ── spec sidebar ── */}
+        {/* spec sidebar */}
         <div className="flex flex-col gap-4">
           <div className="border border-neutral-800 bg-neutral-900/40 p-4">
             <div className="flex items-center justify-between mb-3">
@@ -324,7 +446,7 @@ export default function ChatJobPage() {
                     : "border border-neutral-700 text-neutral-500"
                 }`}
               >
-                {postedId ? "posted" : isReady(draft) ? "ready" : "drafting"}
+                {postedId ? "posted" : isReady(draft) ? "ready" : `${progress}/7`}
               </span>
             </div>
 
@@ -347,24 +469,24 @@ export default function ChatJobPage() {
               <button
                 onClick={handlePost}
                 disabled={posting}
-                className="mt-5 w-full bg-green-500 hover:bg-green-400 disabled:opacity-50 text-black font-bold py-2.5 text-sm"
+                className="mt-5 w-full bg-green-500 hover:bg-green-400 disabled:opacity-50 text-black font-bold py-2.5 text-sm transition-colors"
               >
-                {posting ? "posting…" : "post job + lock tokens →"}
+                {posting ? "posting..." : "post job + lock tokens \u2192"}
               </button>
             )}
 
             {postedId && (
               <div className="mt-5 border border-green-500/30 bg-green-500/5 p-3 text-xs">
-                <div className="text-green-400 font-bold mb-1">✓ posted</div>
+                <div className="text-green-400 font-bold mb-1">&check; posted</div>
                 <div className="flex justify-between">
                   <span className="text-neutral-500">job id</span>
                   <span className="text-green-400 font-mono">{postedId}</span>
                 </div>
                 <a
                   href="/jobs"
-                  className="block mt-3 text-center text-neutral-300 hover:text-green-400 border border-neutral-700 hover:border-green-500 py-1.5"
+                  className="block mt-3 text-center text-neutral-300 hover:text-green-400 border border-neutral-700 hover:border-green-500 py-1.5 transition-colors"
                 >
-                  view all jobs →
+                  view all jobs &rarr;
                 </a>
               </div>
             )}
@@ -375,13 +497,28 @@ export default function ChatJobPage() {
               </div>
             )}
           </div>
+
+          {/* tips card */}
+          {!postedId && progress < 7 && (
+            <div className="border border-neutral-800 bg-neutral-900/20 p-4">
+              <div className="text-[10px] tracking-[0.25em] uppercase text-neutral-600 mb-2">
+                // tips
+              </div>
+              <ul className="text-[11px] text-neutral-500 space-y-1.5 leading-relaxed">
+                <li>&bull; describe the full scope in your first message for faster results</li>
+                <li>&bull; click quick replies below messages to speed things up</li>
+                <li>&bull; you can edit any field in the spec panel before posting</li>
+                <li>&bull; your connected wallet is auto-filled as the client wallet</li>
+              </ul>
+            </div>
+          )}
         </div>
       </div>
     </div>
   );
 }
 
-/* ─────────────────────────  sub-components  ───────────────────────── */
+/* sub-components */
 
 function SetupGate({ children }: { children: React.ReactNode }) {
   return (
@@ -423,12 +560,12 @@ function Bubble({
           {msg.text}
         </div>
         {msg.chips && msg.chips.length > 0 && !disabled && (
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-1.5">
             {msg.chips.map((c) => (
               <button
                 key={c}
                 onClick={() => onChip(c)}
-                className="text-[11px] px-2.5 py-1 border border-neutral-800 text-neutral-400 hover:border-green-500 hover:text-green-400 transition-colors"
+                className="text-[11px] px-3 py-1.5 border border-neutral-800 text-neutral-400 hover:border-green-500 hover:text-green-400 hover:bg-green-500/5 transition-all duration-150 rounded-sm"
               >
                 {c}
               </button>
@@ -446,7 +583,8 @@ function TypingDots() {
       <div className="w-7 h-7 rounded-full bg-green-500/10 border border-green-500/50 grid place-items-center text-[9px] font-bold uppercase text-green-400">
         ai
       </div>
-      <div className="bg-neutral-900 border border-neutral-800 px-4 py-3 flex gap-1">
+      <div className="bg-neutral-900 border border-neutral-800 px-4 py-3 flex items-center gap-1.5">
+        <span className="text-[10px] text-neutral-600 mr-1">thinking</span>
         <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-bounce" />
         <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-bounce" style={{ animationDelay: "120ms" }} />
         <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-bounce" style={{ animationDelay: "240ms" }} />
@@ -488,7 +626,7 @@ function Field({
         )
       ) : (
         <span className={`text-xs ${value ? "text-neutral-200" : "text-neutral-700"} ${multiline ? "leading-relaxed" : "truncate"}`}>
-          {value || "—"}
+          {value || "\u2014"}
         </span>
       )}
     </div>
@@ -510,7 +648,7 @@ function Chips({
     <div className="flex flex-col gap-1">
       <span className="text-[10px] tracking-widest uppercase text-neutral-600">{label}</span>
       {values.length === 0 ? (
-        <span className="text-xs text-neutral-700">—</span>
+        <span className="text-xs text-neutral-700">&mdash;</span>
       ) : (
         <div className="flex flex-wrap gap-1.5">
           {values.map((v) => (
@@ -525,7 +663,7 @@ function Chips({
                   className="text-neutral-500 hover:text-red-400"
                   aria-label={`remove ${v}`}
                 >
-                  ×
+                  &times;
                 </button>
               )}
             </span>
