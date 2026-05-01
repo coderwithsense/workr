@@ -1,18 +1,17 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-
-/* ─────────────────────────  types  ───────────────────────── */
+import { useWallet, shortAddr } from "@/lib/wallet";
+import {
+  createBroker,
+  chat,
+  getSavedProvider,
+  type ChatMessage as OgMsg,
+} from "@/lib/og/broker-client";
+import { POSTING_AGENT_SYSTEM } from "@/lib/og/prompts";
 
 type Role = "agent" | "user";
-
-type Message = {
-  id: string;
-  role: Role;
-  text: string;
-  // optional rich content — quick-reply chips
-  chips?: string[];
-};
+type Msg = { id: string; role: Role; text: string; chips?: string[] };
 
 type Draft = {
   title: string;
@@ -24,33 +23,7 @@ type Draft = {
   clientWallet: string;
 };
 
-type Step =
-  | "intent"
-  | "title"
-  | "skills"
-  | "reward"
-  | "deadline"
-  | "clientName"
-  | "clientWallet"
-  | "review"
-  | "posting"
-  | "done"
-  | "error";
-
-const SKILL_VOCAB = [
-  "solidity",
-  "frontend",
-  "backend",
-  "devops",
-  "smart-contract-audit",
-  "subgraph",
-  "technical-writing",
-  "ui-ux",
-  "data-analysis",
-  "ai-ml",
-];
-
-const EMPTY_DRAFT: Draft = {
+const EMPTY: Draft = {
   title: "",
   description: "",
   skills: [],
@@ -60,15 +33,17 @@ const EMPTY_DRAFT: Draft = {
   clientWallet: "",
 };
 
-/* ─────────────────────────  page  ───────────────────────── */
-
 export default function ChatJobPage() {
-  const [messages, setMessages] = useState<Message[]>([
+  const { address, signer, connect, ready } = useWallet();
+
+  const [broker, setBroker] = useState<any>(null);
+  const [providerAddr, setProviderAddr] = useState<string | null>(null);
+
+  const [messages, setMessages] = useState<Msg[]>([
     {
       id: "m0",
       role: "agent",
-      text:
-        "hi — i'm the workr agent. tell me in plain english what you need built and what your budget is. i'll handle the rest.",
+      text: "hi — i'm the workr agent. tell me in plain english what you need built and what your budget is.",
       chips: [
         "i need a landing page, budget 1 0G",
         "audit my staking contract, 500 0G",
@@ -76,16 +51,12 @@ export default function ChatJobPage() {
       ],
     },
   ]);
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
-  const [step, setStep] = useState<Step>("intent");
+  const [draft, setDraft] = useState<Draft>(EMPTY);
   const [input, setInput] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [posting, setPosting] = useState(false);
   const [postedId, setPostedId] = useState<string | null>(null);
-  const [sessionId, setSessionId] = useState<string>("");
-
-  useEffect(() => {
-    setSessionId(Math.random().toString(36).slice(2, 8));
-  }, []);
+  const [err, setErr] = useState<string | null>(null);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -93,193 +64,109 @@ export default function ChatJobPage() {
       top: scrollerRef.current.scrollHeight,
       behavior: "smooth",
     });
-  }, [messages, step]);
+  }, [messages, busy]);
 
-  /* ───── helpers ───── */
+  // Build broker once we have a signer; pull saved provider.
+  useEffect(() => {
+    setProviderAddr(getSavedProvider());
+  }, []);
 
-  function pushAgent(text: string, chips?: string[]) {
-    setMessages((m) => [
-      ...m,
-      { id: crypto.randomUUID(), role: "agent", text, chips },
-    ]);
+  useEffect(() => {
+    if (!signer) {
+      setBroker(null);
+      return;
+    }
+    let cancelled = false;
+    createBroker(signer)
+      .then((b) => {
+        if (!cancelled) setBroker(b);
+      })
+      .catch((e: any) => setErr(e.message));
+    return () => {
+      cancelled = true;
+    };
+  }, [signer]);
+
+  /* ── helpers ── */
+
+  const ready_to_chat = !!broker && !!providerAddr;
+
+  function pushMsg(role: Role, text: string, chips?: string[]) {
+    setMessages((m) => [...m, { id: crypto.randomUUID(), role, text, chips }]);
   }
-  function pushUser(text: string) {
-    setMessages((m) => [
-      ...m,
-      { id: crypto.randomUUID(), role: "user", text },
-    ]);
+
+  function isReady(d: Draft) {
+    return (
+      !!d.title &&
+      !!d.description &&
+      d.skills.length > 0 &&
+      !!d.reward &&
+      !!d.deadline &&
+      !!d.clientName &&
+      /^0x[0-9a-fA-F]{4,}$/.test(d.clientWallet)
+    );
   }
 
-  function nextMissingStep(d: Draft): Step {
-    if (!d.title) return "title";
-    if (!d.skills.length) return "skills";
-    if (!d.reward) return "reward";
-    if (!d.deadline) return "deadline";
-    if (!d.clientName) return "clientName";
-    if (!d.clientWallet) return "clientWallet";
-    return "review";
-  }
+  async function turn(userText: string) {
+    if (!broker || !providerAddr) return;
+    setErr(null);
+    setBusy(true);
 
-  function askFor(s: Step, d: Draft) {
-    switch (s) {
-      case "title":
-        pushAgent(
-          "got it. what should i title this job? a short headline a worker would scan.",
-          suggestTitles(d.description),
-        );
-        return;
-      case "skills":
-        pushAgent(
-          "which skills should the worker have? tap any that fit, or type your own (comma-separated).",
-          SKILL_VOCAB,
-        );
-        return;
-      case "reward":
-        pushAgent(
-          "how many 0G tokens are you locking in escrow? (just the number)",
-          ["100", "250", "500", "1000"],
-        );
-        return;
-      case "deadline":
-        pushAgent("by when does this need to ship?", [
-          "in 2 days",
-          "in 5 days",
-          "in 1 week",
-          "in 2 weeks",
-        ]);
-        return;
-      case "clientName":
-        pushAgent(
-          "what name or handle should we show on the listing? (e.g. your protocol name)",
-        );
-        return;
-      case "clientWallet":
-        pushAgent("paste your wallet address — that's where refunds go if the job is cancelled.");
-        return;
-      case "review":
-        pushAgent(
-          "great — here's the spec i've got. review it on the right and hit post when it looks right. want to tweak anything?",
-        );
-        return;
+    // Pre-fill clientWallet from connected wallet if user didn't say one yet
+    const seedDraft: Draft = {
+      ...draft,
+      clientWallet: draft.clientWallet || (address ?? ""),
+    };
+
+    const history: OgMsg[] = messages
+      .filter((m) => m.role !== "agent" || m.id !== "m0") // skip the seed greeting
+      .map((m) => ({
+        role: m.role === "agent" ? "assistant" : "user",
+        content: m.text,
+      }));
+
+    const messagesToSend: OgMsg[] = [
+      { role: "system", content: POSTING_AGENT_SYSTEM },
+      { role: "system", content: `Current draft: ${JSON.stringify(seedDraft)}` },
+      ...history,
+      { role: "user", content: userText },
+    ];
+
+    try {
+      const { content } = await chat(broker, providerAddr, messagesToSend, {
+        jsonMode: true,
+        temperature: 0.2,
+        max_tokens: 600,
+      });
+      let parsed: any = {};
+      try {
+        parsed = JSON.parse(content);
+      } catch {
+        parsed = { reply: "sorry, can you say that again?", patch: {}, ready: false };
+      }
+      const patch: Partial<Draft> = parsed.patch ?? {};
+      const next: Draft = { ...seedDraft, ...patch };
+      setDraft(next);
+      pushMsg("agent", parsed.reply ?? "", parsed.chips);
+    } catch (e: any) {
+      setErr(e.message);
+      pushMsg("agent", "couldn't reach the inference provider. check /profile.");
+    } finally {
+      setBusy(false);
     }
   }
 
-  function applyAndAdvance(updates: Partial<Draft>) {
-    const next = { ...draft, ...updates };
-    setDraft(next);
-    const nextStep = nextMissingStep(next);
-    setStep(nextStep);
-    askFor(nextStep, next);
-  }
-
-  /* ───── send handler ───── */
-
-  function handleSend(raw: string) {
-    const text = raw.trim();
-    if (!text) return;
+  function handleSend(text: string) {
+    const t = text.trim();
+    if (!t || busy) return;
     setInput("");
-    pushUser(text);
-
-    // step machine
-    if (step === "intent") {
-      const parsed = parseIntent(text);
-      const desc = text;
-      const updates: Partial<Draft> = { description: desc, ...parsed };
-
-      // acknowledge what we caught
-      const caught: string[] = [];
-      if (parsed.reward) caught.push(`budget: ${parsed.reward} 0G`);
-      if (parsed.skills?.length) caught.push(`skills: ${parsed.skills.join(", ")}`);
-      if (parsed.deadline) caught.push(`deadline: ${humanDate(parsed.deadline)}`);
-
-      const ack =
-        caught.length > 0
-          ? `nice — i picked up ${caught.join(" · ")}. let me ask a few quick things.`
-          : "got it. let me ask a few quick things to firm this up.";
-      pushAgent(ack);
-
-      applyAndAdvance(updates);
-      return;
-    }
-
-    if (step === "title") {
-      applyAndAdvance({ title: text });
-      return;
-    }
-
-    if (step === "skills") {
-      const skills = text
-        .split(/[,\n]/)
-        .map((s) => s.trim().toLowerCase().replace(/^#/, ""))
-        .filter(Boolean);
-      if (!skills.length) {
-        pushAgent("pick at least one skill so we can match the right human.");
-        return;
-      }
-      applyAndAdvance({ skills });
-      return;
-    }
-
-    if (step === "reward") {
-      const n = parseRewardLoose(text);
-      if (!n) {
-        pushAgent("i need a number for the budget — e.g. 250 or '1 0G'.");
-        return;
-      }
-      applyAndAdvance({ reward: String(n) });
-      return;
-    }
-
-    if (step === "deadline") {
-      const iso = parseDeadline(text);
-      if (!iso) {
-        pushAgent(
-          "couldn't read that as a date. try something like 'in 5 days' or '2026-05-12'.",
-        );
-        return;
-      }
-      applyAndAdvance({ deadline: iso });
-      return;
-    }
-
-    if (step === "clientName") {
-      applyAndAdvance({ clientName: text });
-      return;
-    }
-
-    if (step === "clientWallet") {
-      if (!/^0x[0-9a-fA-F]{4,}$/.test(text)) {
-        pushAgent("that doesn't look like a wallet address. it should start with 0x.");
-        return;
-      }
-      applyAndAdvance({ clientWallet: text });
-      return;
-    }
-
-    if (step === "review") {
-      // free-form edit attempts during review — try to detect what they want to change
-      const parsed = parseIntent(text);
-      const updates: Partial<Draft> = {};
-      if (parsed.reward) updates.reward = parsed.reward;
-      if (parsed.skills?.length) updates.skills = parsed.skills;
-      if (parsed.deadline) updates.deadline = parsed.deadline;
-      if (Object.keys(updates).length) {
-        setDraft((d) => ({ ...d, ...updates }));
-        pushAgent("updated. anything else, or ready to post?");
-      } else {
-        pushAgent(
-          "you can tweak fields directly on the right, or tell me what to change. otherwise hit post job.",
-        );
-      }
-    }
+    pushMsg("user", t);
+    void turn(t);
   }
-
-  /* ───── post ───── */
 
   async function handlePost() {
-    setStep("posting");
-    setError(null);
-    pushAgent("locking tokens & posting to the queue…");
+    setPosting(true);
+    setErr(null);
     try {
       const res = await fetch("/api/jobs", {
         method: "POST",
@@ -289,36 +176,30 @@ export default function ChatJobPage() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to post");
       setPostedId(data.job?.id ?? null);
-      setStep("done");
-      pushAgent(
-        `✓ job posted as ${data.job?.id}. workers can now pick it up via the cli.`,
+      pushMsg(
+        "agent",
+        `✓ job posted as ${data.job?.id}. workers can pick it up via the cli.`,
       );
     } catch (e: any) {
-      setStep("review");
-      setError(e.message);
-      pushAgent("something went wrong posting. try again?");
+      setErr(e.message);
+    } finally {
+      setPosting(false);
     }
   }
 
   function reset() {
     setMessages([
-      {
-        id: "m0",
-        role: "agent",
-        text: "fresh slate. what do you need built?",
-      },
+      { id: "m0", role: "agent", text: "fresh slate. what do you need built?" },
     ]);
-    setDraft(EMPTY_DRAFT);
-    setStep("intent");
-    setError(null);
+    setDraft(EMPTY);
     setPostedId(null);
+    setErr(null);
   }
 
-  /* ─────────────────────────  render  ───────────────────────── */
+  /* ── render ── */
 
   return (
     <div className="flex flex-col gap-6 -mt-4">
-      {/* header */}
       <div className="flex items-center justify-between">
         <div>
           <div className="text-[10px] tracking-[0.25em] uppercase text-green-400 mb-1">
@@ -326,7 +207,7 @@ export default function ChatJobPage() {
           </div>
           <h1 className="text-2xl font-bold text-white">chat with the workr agent</h1>
           <p className="text-neutral-500 text-sm mt-1">
-            describe the work in plain english. the agent fills the spec and posts it on-chain.
+            describe the work in plain english. paid by your wallet via 0G compute.
           </p>
         </div>
         <a
@@ -337,37 +218,63 @@ export default function ChatJobPage() {
         </a>
       </div>
 
+      {/* setup gate */}
+      {ready && !address && (
+        <SetupGate>
+          <p>connect your wallet to start. inference is paid per call from your wallet.</p>
+          <button
+            onClick={connect}
+            className="bg-green-500 hover:bg-green-400 text-black font-bold px-5 py-2 text-sm self-start"
+          >
+            connect wallet →
+          </button>
+        </SetupGate>
+      )}
+      {ready && address && !providerAddr && (
+        <SetupGate>
+          <p>
+            you haven&apos;t picked a 0G compute provider yet. set one up on your{" "}
+            <a className="text-green-400 underline" href="/profile">
+              profile
+            </a>
+            .
+          </p>
+        </SetupGate>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-[1fr,340px] gap-6">
         {/* ── chat column ── */}
         <div className="border border-neutral-800 bg-neutral-900/40 flex flex-col h-[640px]">
-          {/* fake terminal/chat header */}
           <div className="flex items-center gap-2 px-4 py-2 border-b border-neutral-800 text-xs">
-            <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
+            <span
+              className={`w-2 h-2 rounded-full ${
+                ready_to_chat ? "bg-green-400 animate-pulse" : "bg-neutral-700"
+              }`}
+            />
             <span className="text-neutral-500">workr-agent</span>
             <span className="text-neutral-700 ml-auto">
-              session_{sessionId || "—"}
+              {address ? shortAddr(address) : "no wallet"}
+              {providerAddr ? ` · ${shortAddr(providerAddr)}` : ""}
             </span>
           </div>
 
-          {/* messages */}
           <div ref={scrollerRef} className="flex-1 overflow-y-auto p-5 flex flex-col gap-4">
             {messages.map((m) => (
               <Bubble
                 key={m.id}
                 msg={m}
                 onChip={(c) => handleSend(c)}
-                disabled={step === "posting" || step === "done"}
+                disabled={busy || !ready_to_chat}
               />
             ))}
-            {step === "posting" && <TypingDots />}
+            {busy && <TypingDots />}
           </div>
 
-          {/* input */}
           <div className="border-t border-neutral-800 p-3 flex gap-2">
-            {step === "done" ? (
+            {postedId ? (
               <button
                 onClick={reset}
-                className="bg-green-500 hover:bg-green-400 text-black font-bold px-4 py-2 text-sm transition-colors"
+                className="bg-green-500 hover:bg-green-400 text-black font-bold px-4 py-2 text-sm"
               >
                 post another job →
               </button>
@@ -383,14 +290,16 @@ export default function ChatJobPage() {
                       handleSend(input);
                     }
                   }}
-                  placeholder={placeholderFor(step)}
-                  disabled={step === "posting"}
+                  placeholder={
+                    ready_to_chat ? "describe the work…" : "set up inference on /profile first"
+                  }
+                  disabled={busy || !ready_to_chat}
                   className="flex-1 bg-[#0a0a0a] border border-neutral-800 focus:border-green-500 text-neutral-200 px-4 py-2 text-sm focus:outline-none disabled:opacity-50"
                 />
                 <button
                   onClick={() => handleSend(input)}
-                  disabled={!input.trim() || step === "posting"}
-                  className="bg-green-500 hover:bg-green-400 disabled:opacity-30 text-black font-bold px-4 py-2 text-sm transition-colors"
+                  disabled={!input.trim() || busy || !ready_to_chat}
+                  className="bg-green-500 hover:bg-green-400 disabled:opacity-30 text-black font-bold px-4 py-2 text-sm"
                 >
                   send →
                 </button>
@@ -408,56 +317,43 @@ export default function ChatJobPage() {
               </span>
               <span
                 className={`text-[10px] tracking-widest uppercase px-2 py-0.5 ${
-                  step === "done"
+                  postedId
                     ? "bg-green-500 text-black"
-                    : step === "review"
+                    : isReady(draft)
                     ? "border border-green-500/50 text-green-400"
                     : "border border-neutral-700 text-neutral-500"
                 }`}
               >
-                {step === "done"
-                  ? "posted"
-                  : step === "review"
-                  ? "ready"
-                  : "drafting"}
+                {postedId ? "posted" : isReady(draft) ? "ready" : "drafting"}
               </span>
             </div>
 
             <div className="flex flex-col gap-3 text-xs">
-              <SpecField label="title" value={draft.title} editable={step === "review"} onChange={(v) => setDraft((d) => ({ ...d, title: v }))} />
-              <SpecField label="description" value={draft.description} multiline editable={step === "review"} onChange={(v) => setDraft((d) => ({ ...d, description: v }))} />
-              <SpecChips
+              <Field label="title" value={draft.title} editable={isReady(draft) && !postedId} onChange={(v) => setDraft((d) => ({ ...d, title: v }))} />
+              <Field label="description" value={draft.description} multiline editable={isReady(draft) && !postedId} onChange={(v) => setDraft((d) => ({ ...d, description: v }))} />
+              <Chips
                 label="skills"
                 values={draft.skills}
-                editable={step === "review"}
-                onRemove={(s) =>
-                  setDraft((d) => ({ ...d, skills: d.skills.filter((x) => x !== s) }))
-                }
+                editable={isReady(draft) && !postedId}
+                onRemove={(s) => setDraft((d) => ({ ...d, skills: d.skills.filter((x) => x !== s) }))}
               />
-              <SpecField label="reward (0G)" value={draft.reward} editable={step === "review"} onChange={(v) => setDraft((d) => ({ ...d, reward: v }))} />
-              <SpecField
-                label="deadline"
-                value={draft.deadline ? humanDate(draft.deadline) : ""}
-                editable={step === "review"}
-                onChange={(v) => {
-                  const iso = parseDeadline(v);
-                  setDraft((d) => ({ ...d, deadline: iso || d.deadline }));
-                }}
-              />
-              <SpecField label="client" value={draft.clientName} editable={step === "review"} onChange={(v) => setDraft((d) => ({ ...d, clientName: v }))} />
-              <SpecField label="wallet" value={draft.clientWallet} editable={step === "review"} onChange={(v) => setDraft((d) => ({ ...d, clientWallet: v }))} />
+              <Field label="reward (0G)" value={draft.reward} editable={isReady(draft) && !postedId} onChange={(v) => setDraft((d) => ({ ...d, reward: v }))} />
+              <Field label="deadline" value={draft.deadline} editable={isReady(draft) && !postedId} onChange={(v) => setDraft((d) => ({ ...d, deadline: v }))} />
+              <Field label="client" value={draft.clientName} editable={isReady(draft) && !postedId} onChange={(v) => setDraft((d) => ({ ...d, clientName: v }))} />
+              <Field label="wallet" value={draft.clientWallet} editable={isReady(draft) && !postedId} onChange={(v) => setDraft((d) => ({ ...d, clientWallet: v }))} />
             </div>
 
-            {step === "review" && (
+            {isReady(draft) && !postedId && (
               <button
                 onClick={handlePost}
-                className="mt-5 w-full bg-green-500 hover:bg-green-400 text-black font-bold py-2.5 text-sm transition-colors"
+                disabled={posting}
+                className="mt-5 w-full bg-green-500 hover:bg-green-400 disabled:opacity-50 text-black font-bold py-2.5 text-sm"
               >
-                post job + lock tokens →
+                {posting ? "posting…" : "post job + lock tokens →"}
               </button>
             )}
 
-            {step === "done" && postedId && (
+            {postedId && (
               <div className="mt-5 border border-green-500/30 bg-green-500/5 p-3 text-xs">
                 <div className="text-green-400 font-bold mb-1">✓ posted</div>
                 <div className="flex justify-between">
@@ -473,19 +369,11 @@ export default function ChatJobPage() {
               </div>
             )}
 
-            {error && (
+            {err && (
               <div className="mt-4 text-xs px-3 py-2 border border-red-500/30 text-red-400 bg-red-500/10">
-                {error}
+                {err}
               </div>
             )}
-          </div>
-
-          {/* tip card */}
-          <div className="border border-neutral-800 bg-[#0a0a0a] p-4 text-xs text-neutral-500 leading-relaxed">
-            <div className="text-neutral-300 font-bold uppercase tracking-widest text-[10px] mb-2">
-              tip
-            </div>
-            the more specific you are, the tighter the AI&apos;s acceptance criteria. mention frameworks, files, or success metrics.
           </div>
         </div>
       </div>
@@ -495,12 +383,20 @@ export default function ChatJobPage() {
 
 /* ─────────────────────────  sub-components  ───────────────────────── */
 
+function SetupGate({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="border border-green-500/30 bg-green-500/5 p-4 text-sm text-neutral-200 flex flex-col gap-3">
+      {children}
+    </div>
+  );
+}
+
 function Bubble({
   msg,
   onChip,
   disabled,
 }: {
-  msg: Message;
+  msg: Msg;
   onChip: (c: string) => void;
   disabled: boolean;
 }) {
@@ -518,7 +414,7 @@ function Bubble({
       </div>
       <div className={`flex flex-col gap-2 max-w-[85%] ${isAgent ? "" : "items-end"}`}>
         <div
-          className={`px-4 py-2.5 text-sm leading-relaxed ${
+          className={`px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
             isAgent
               ? "bg-neutral-900 border border-neutral-800 text-neutral-200"
               : "bg-green-500/10 border border-green-500/30 text-neutral-100"
@@ -552,20 +448,14 @@ function TypingDots() {
       </div>
       <div className="bg-neutral-900 border border-neutral-800 px-4 py-3 flex gap-1">
         <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-bounce" />
-        <span
-          className="w-1.5 h-1.5 rounded-full bg-green-400 animate-bounce"
-          style={{ animationDelay: "120ms" }}
-        />
-        <span
-          className="w-1.5 h-1.5 rounded-full bg-green-400 animate-bounce"
-          style={{ animationDelay: "240ms" }}
-        />
+        <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-bounce" style={{ animationDelay: "120ms" }} />
+        <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-bounce" style={{ animationDelay: "240ms" }} />
       </div>
     </div>
   );
 }
 
-function SpecField({
+function Field({
   label,
   value,
   multiline,
@@ -597,11 +487,7 @@ function SpecField({
           />
         )
       ) : (
-        <span
-          className={`text-xs ${
-            value ? "text-neutral-200" : "text-neutral-700"
-          } ${multiline ? "leading-relaxed" : "truncate"}`}
-        >
+        <span className={`text-xs ${value ? "text-neutral-200" : "text-neutral-700"} ${multiline ? "leading-relaxed" : "truncate"}`}>
           {value || "—"}
         </span>
       )}
@@ -609,7 +495,7 @@ function SpecField({
   );
 }
 
-function SpecChips({
+function Chips({
   label,
   values,
   editable,
@@ -649,133 +535,3 @@ function SpecChips({
     </div>
   );
 }
-
-/* ─────────────────────────  parsing helpers  ───────────────────────── */
-
-function parseIntent(text: string): Partial<Draft> {
-  const out: Partial<Draft> = {};
-  const lower = text.toLowerCase();
-
-  // budget — accept "1 0G", "500 0g tokens", "$500", "budget of 250"
-  const reward = parseRewardLoose(text);
-  if (reward) out.reward = String(reward);
-
-  // skills via keyword bag
-  const map: Record<string, string[]> = {
-    solidity: ["solidity", "smart contract", "smart-contract", "evm", "erc20", "erc-20", "erc721"],
-    "smart-contract-audit": ["audit", "reentrancy", "vulnerability"],
-    frontend: ["landing page", "ui", "react", "next.js", "nextjs", "frontend", "website"],
-    "ui-ux": ["design", "ui ux", "ui/ux", "ux", "figma", "landing page"],
-    backend: ["backend", "api", "server", "node", "graphql"],
-    devops: ["devops", "ci/cd", "ci cd", "pipeline", "deploy", "docker", "k8s"],
-    subgraph: ["subgraph", "the graph", "indexer"],
-    "technical-writing": ["docs", "documentation", "tech writing", "technical writing"],
-    "data-analysis": ["data analysis", "dashboard", "metrics", "analytics"],
-    "ai-ml": ["ml", "machine learning", "ai model", "llm fine"],
-  };
-  const found = new Set<string>();
-  for (const [skill, kws] of Object.entries(map)) {
-    if (kws.some((k) => lower.includes(k))) found.add(skill);
-  }
-  if (found.size) out.skills = Array.from(found);
-
-  // deadline phrases
-  const iso = parseDeadline(text);
-  if (iso) out.deadline = iso;
-
-  return out;
-}
-
-function parseRewardLoose(text: string): number | null {
-  // "1 0G", "1.5 0g", "500 tokens", "budget 250", "$500"
-  const m =
-    text.match(/(\d+(?:\.\d+)?)\s*0g/i) ||
-    text.match(/(?:budget|reward|pay|paying|offer|offering)[^\d]{0,10}(\d+(?:\.\d+)?)/i) ||
-    text.match(/\$\s*(\d+(?:\.\d+)?)/) ||
-    text.match(/^\s*(\d+(?:\.\d+)?)\s*$/);
-  if (!m) return null;
-  const n = parseFloat(m[1]);
-  return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-function parseDeadline(text: string): string | null {
-  const lower = text.trim().toLowerCase();
-
-  // "in N days/weeks"
-  const rel = lower.match(/in\s+(\d+)\s*(day|days|week|weeks|month|months)/);
-  if (rel) {
-    const n = parseInt(rel[1], 10);
-    const unit = rel[2];
-    const days =
-      unit.startsWith("week") ? n * 7 : unit.startsWith("month") ? n * 30 : n;
-    return new Date(Date.now() + days * 86400_000).toISOString();
-  }
-
-  // "tomorrow"
-  if (lower.includes("tomorrow")) {
-    return new Date(Date.now() + 86400_000).toISOString();
-  }
-  // "next week"
-  if (lower.includes("next week")) {
-    return new Date(Date.now() + 7 * 86400_000).toISOString();
-  }
-
-  // ISO-ish date
-  const iso = lower.match(/(\d{4}-\d{2}-\d{2})/);
-  if (iso) {
-    const d = new Date(iso[1]);
-    if (!isNaN(d.getTime())) return d.toISOString();
-  }
-
-  return null;
-}
-
-function humanDate(iso: string) {
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso;
-  const now = Date.now();
-  const days = Math.round((d.getTime() - now) / 86400_000);
-  const fmt = d.toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
-  if (days <= 0) return fmt;
-  return `${fmt} · in ${days}d`;
-}
-
-function suggestTitles(desc: string): string[] {
-  if (!desc) return [];
-  const lower = desc.toLowerCase();
-  const out: string[] = [];
-  if (lower.includes("landing")) out.push("Design a landing page");
-  if (lower.includes("audit")) out.push("Audit my smart contract");
-  if (lower.includes("subgraph")) out.push("Build a subgraph for my contract");
-  if (lower.includes("docs") || lower.includes("documentation"))
-    out.push("Write integration docs");
-  return out.slice(0, 3);
-}
-
-function placeholderFor(step: Step) {
-  switch (step) {
-    case "intent":
-      return "describe the work and budget…";
-    case "title":
-      return "short title…";
-    case "skills":
-      return "comma-separated skills…";
-    case "reward":
-      return "amount in 0G…";
-    case "deadline":
-      return "e.g. in 5 days, 2026-05-12…";
-    case "clientName":
-      return "your handle…";
-    case "clientWallet":
-      return "0x…";
-    case "review":
-      return "tell me what to change, or hit post →";
-    default:
-      return "";
-  }
-}
-
