@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import { jobsCollection } from "@/lib/db";
-import { uploadJson } from "@/lib/og/storage";
 import { serverChatComplete } from "@/lib/og/broker-server";
 import { ACCEPTANCE_CRITERIA_SYSTEM } from "@/lib/og/prompts";
 
@@ -146,16 +145,7 @@ export async function POST(req: NextRequest) {
       console.warn("[jobs] acceptance criteria gen failed:", (e as Error).message);
     }
 
-    // Best-effort: persist canonical spec on 0G Storage.
-    let specRootHash: string | null = null;
-    try {
-      const r = await uploadJson({ ...baseJob, acceptanceCriteria });
-      specRootHash = r.rootHash;
-    } catch (e) {
-      console.warn("[jobs] storage upload failed:", (e as Error).message);
-    }
-
-    const newJob = { ...baseJob, acceptanceCriteria, specRootHash };
+    const newJob = { ...baseJob, acceptanceCriteria };
     await col.insertOne(newJob);
 
     return NextResponse.json({ job: newJob }, { status: 201 });

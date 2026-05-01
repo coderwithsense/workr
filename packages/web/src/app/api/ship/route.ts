@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { uploadJson } from "@/lib/og/storage";
 import { serverChatComplete } from "@/lib/og/broker-server";
 import { VERIFIER_SYSTEM } from "@/lib/og/prompts";
 
@@ -89,13 +88,7 @@ export async function POST(req: NextRequest) {
       reportRootHash: null,
     };
 
-    // 1. Append the submission itself to 0G Storage (immutable audit trail).
-    try {
-      const r = await uploadJson(submission);
-      submission.submissionRootHash = r.rootHash;
-    } catch (e) {
-      console.warn("[ship] submission upload failed:", (e as Error).message);
-    }
+
 
     // 2. Run AI verification. Caller can pass criteria explicitly (cheaper,
     //    avoids re-reading the job spec) — fall back to empty array.
@@ -116,18 +109,7 @@ export async function POST(req: NextRequest) {
     submission.verificationResult = verification;
     submission.status = verification.passed ? "verified" : "needs_review";
 
-    // 3. Persist the verification report alongside the submission.
-    try {
-      const r = await uploadJson({
-        submissionId: submission.submissionId,
-        jobId,
-        verification,
-        verifiedAt: new Date().toISOString(),
-      });
-      submission.reportRootHash = r.rootHash;
-    } catch (e) {
-      console.warn("[ship] report upload failed:", (e as Error).message);
-    }
+
 
     submissions.push(submission);
 
