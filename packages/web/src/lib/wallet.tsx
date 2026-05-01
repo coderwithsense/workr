@@ -151,6 +151,10 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       const accounts: string[] = await window.ethereum.request({
         method: "eth_requestAccounts",
       });
+      const cidHex: string = await window.ethereum.request({
+        method: "eth_chainId",
+      });
+      setChainId(parseInt(cidHex, 16));
       const provider = new ethers.BrowserProvider(window.ethereum);
       const s = await provider.getSigner();
       setSigner(s);
@@ -167,9 +171,71 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     setSigner(null);
   }, []);
 
+  const switchToOg = useCallback(async () => {
+    if (!window.ethereum) return;
+    setSwitching(true);
+    setError(null);
+    try {
+      await window.ethereum.request({
+        method: "wallet_switchEthereumChain",
+        params: [{ chainId: OG_TESTNET.hexChainId }],
+      });
+    } catch (e: any) {
+      // 4902 = chain not added yet
+      if (e.code === 4902) {
+        try {
+          await window.ethereum.request({
+            method: "wallet_addEthereumChain",
+            params: [
+              {
+                chainId: OG_TESTNET.hexChainId,
+                chainName: OG_TESTNET.name,
+                rpcUrls: [OG_TESTNET.rpcUrl],
+                blockExplorerUrls: [OG_TESTNET.explorer],
+                nativeCurrency: OG_TESTNET.currency,
+              },
+            ],
+          });
+        } catch (addErr: any) {
+          setError(addErr.message ?? "failed to add 0G network");
+        }
+      } else {
+        setError(e.message ?? "failed to switch network");
+      }
+    } finally {
+      setSwitching(false);
+    }
+  }, []);
+
+  const onCorrectChain = chainId === OG_TESTNET.chainId;
+
   const value = useMemo<WalletState>(
-    () => ({ address, signer, ready, connecting, error, connect, disconnect }),
-    [address, signer, ready, connecting, error, connect, disconnect],
+    () => ({
+      address,
+      signer,
+      chainId,
+      onCorrectChain,
+      ready,
+      connecting,
+      switching,
+      error,
+      connect,
+      disconnect,
+      switchToOg,
+    }),
+    [
+      address,
+      signer,
+      chainId,
+      onCorrectChain,
+      ready,
+      connecting,
+      switching,
+      error,
+      connect,
+      disconnect,
+      switchToOg,
+    ],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

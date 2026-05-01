@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useWallet, shortAddr } from "@/lib/wallet";
+import { useWallet, shortAddr, OG_TESTNET } from "@/lib/wallet";
 import {
   createBroker,
   createReadOnlyBroker,
@@ -45,7 +45,16 @@ export default function ProfilePage() {
 /* ─────────────────────────  inference setup  ───────────────────────── */
 
 function InferenceSetup() {
-  const { address, signer, connect, ready } = useWallet();
+  const {
+    address,
+    signer,
+    connect,
+    ready,
+    chainId,
+    onCorrectChain,
+    switching,
+    switchToOg,
+  } = useWallet();
 
   const [broker, setBroker] = useState<any>(null);
   const [ledger, setLedger] = useState<LedgerInfo | null>(null);
@@ -58,9 +67,9 @@ function InferenceSetup() {
   const [depositAmt, setDepositAmt] = useState("3");
   const [fundAmt, setFundAmt] = useState("1");
 
-  // Init: build broker once we have a signer.
+  // Init: build broker once we have a signer on the correct chain.
   useEffect(() => {
-    if (!signer) {
+    if (!signer || !onCorrectChain) {
       setBroker(null);
       setLedger(null);
       return;
@@ -84,7 +93,7 @@ function InferenceSetup() {
     return () => {
       cancelled = true;
     };
-  }, [signer]);
+  }, [signer, onCorrectChain]);
 
   // Load saved provider choice
   useEffect(() => {
@@ -184,9 +193,34 @@ function InferenceSetup() {
         </button>
       ) : (
         <>
+          {/* wrong-network banner */}
+          {!onCorrectChain && (
+            <div className="flex items-center justify-between gap-3 border border-yellow-500/30 bg-yellow-500/5 px-4 py-3">
+              <div className="text-xs text-yellow-300 leading-relaxed">
+                <span className="font-bold">Wrong network.</span>{" "}
+                MetaMask is on chain&nbsp;
+                <span className="font-mono">{chainId ?? "?"}</span> — switch to{" "}
+                <span className="font-bold">{OG_TESTNET.name}</span> (
+                {OG_TESTNET.chainId}) to continue.
+              </div>
+              <button
+                onClick={switchToOg}
+                disabled={switching}
+                className="shrink-0 bg-yellow-500 hover:bg-yellow-400 disabled:opacity-50 text-black font-bold px-4 py-1.5 text-xs"
+              >
+                {switching ? "switching…" : "switch network →"}
+              </button>
+            </div>
+          )}
+
           {/* status grid */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
             <Stat label="wallet" value={shortAddr(address)} />
+            <Stat
+              label="network"
+              value={onCorrectChain ? OG_TESTNET.name : `chain ${chainId ?? "?"}`}
+              good={onCorrectChain}
+            />
             <Stat
               label="ledger balance"
               value={ledger ? `${ledger.totalBalance} 0G` : "no ledger"}
@@ -217,7 +251,7 @@ function InferenceSetup() {
               <span className="text-neutral-500 text-xs">0G</span>
               <button
                 onClick={onDeposit}
-                disabled={busy !== "" || !broker}
+                disabled={busy !== "" || !broker || !onCorrectChain}
                 className="bg-green-500 hover:bg-green-400 disabled:opacity-50 text-black font-bold px-4 py-1.5 text-xs"
               >
                 {busy === "deposit"
@@ -239,7 +273,7 @@ function InferenceSetup() {
             <div className="flex items-center gap-3">
               <button
                 onClick={loadProviders}
-                disabled={busy !== ""}
+                disabled={busy !== "" || !onCorrectChain}
                 className="text-xs border border-neutral-700 hover:border-green-500 hover:text-green-400 text-neutral-300 px-3 py-1.5 disabled:opacity-50"
               >
                 {busy === "providers" ? "loading…" : providers.length ? "reload list" : "list providers"}
@@ -300,7 +334,7 @@ function InferenceSetup() {
               <span className="text-neutral-500 text-xs">0G</span>
               <button
                 onClick={onFund}
-                disabled={busy !== "" || !broker || !chosen}
+                disabled={busy !== "" || !broker || !chosen || !onCorrectChain}
                 className="bg-green-500 hover:bg-green-400 disabled:opacity-50 text-black font-bold px-4 py-1.5 text-xs"
               >
                 {busy === "fund" ? "funding…" : "fund provider →"}
