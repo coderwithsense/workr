@@ -1,5 +1,6 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useWallet, shortAddr } from "@/lib/wallet";
 
 const SKILLS = [
   "solidity", "frontend", "backend", "devops",
@@ -8,6 +9,8 @@ const SKILLS = [
 ];
 
 export default function DashboardPage() {
+  const { address, connect, ready } = useWallet();
+
   const [form, setForm] = useState({
     title: "",
     description: "",
@@ -19,6 +22,13 @@ export default function DashboardPage() {
   });
   const [status, setStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
   const [result, setResult] = useState<any>(null);
+
+  // Auto-fill wallet from connected wallet
+  useEffect(() => {
+    if (address && !form.clientWallet) {
+      setForm((f) => ({ ...f, clientWallet: address }));
+    }
+  }, [address]);
 
   function toggleSkill(skill: string) {
     setForm((f) => ({
@@ -47,11 +57,14 @@ export default function DashboardPage() {
     }
   }
 
+  const canPost = form.title && form.description && form.skills.length > 0 &&
+    form.reward && form.deadline && form.clientName && form.clientWallet;
+
   if (status === "success" && result) {
     return (
       <div className="max-w-xl flex flex-col gap-6">
         <div className="border border-green-500/30 bg-green-500/5 p-6">
-          <div className="text-green-400 font-bold mb-4">✓ job posted</div>
+          <div className="text-green-400 font-bold mb-4">&check; job posted</div>
           <div className="flex flex-col gap-2 text-sm">
             <div className="flex gap-3">
               <span className="text-neutral-500 w-24">job id</span>
@@ -69,18 +82,36 @@ export default function DashboardPage() {
               <span className="text-neutral-500 w-24">status</span>
               <span className="text-neutral-200">{result.job?.status}</span>
             </div>
+            {result.job?.acceptanceCriteria?.length > 0 && (
+              <div className="mt-2 flex flex-col gap-1">
+                <span className="text-neutral-500 text-xs uppercase tracking-widest">
+                  AI-generated acceptance criteria
+                </span>
+                {result.job.acceptanceCriteria.map((c: string, i: number) => (
+                  <span key={i} className="text-xs text-neutral-400 pl-2">
+                    {i + 1}. {c}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
           <div className="mt-6 bg-neutral-900 p-4 text-xs text-neutral-400 font-mono">
-            <div className="text-neutral-600 mb-1"># workers can now apply via CLI:</div>
+            <div className="text-neutral-600 mb-1"># workers can now pick it up:</div>
             <div className="text-green-400">workr list</div>
             <div className="text-green-400">workr ship {result.job?.id} --url &lt;repo-link&gt;</div>
           </div>
+          <a
+            href="/jobs"
+            className="block mt-4 text-center text-xs text-neutral-400 hover:text-green-400 border border-neutral-700 hover:border-green-500 py-2 transition-colors"
+          >
+            view on jobs board &rarr;
+          </a>
         </div>
         <button
-          onClick={() => { setStatus("idle"); setResult(null); setForm({ title: "", description: "", skills: [], reward: "", deadline: "", clientName: "", clientWallet: "" }); }}
+          onClick={() => { setStatus("idle"); setResult(null); setForm({ title: "", description: "", skills: [], reward: "", deadline: "", clientName: "", clientWallet: address || "" }); }}
           className="text-sm text-neutral-500 hover:text-neutral-300 self-start transition-colors"
         >
-          ← post another job
+          &larr; post another job
         </button>
       </div>
     );
@@ -90,6 +121,9 @@ export default function DashboardPage() {
     <div className="max-w-xl flex flex-col gap-8">
       <div className="flex items-start justify-between gap-4">
         <div>
+          <div className="text-[10px] tracking-[0.25em] uppercase text-green-400 mb-1">
+            // client dashboard
+          </div>
           <h1 className="text-2xl font-bold text-white">post a job</h1>
           <p className="text-neutral-500 text-sm mt-1">
             Tokens lock in escrow. AI releases them on verified delivery.
@@ -100,9 +134,21 @@ export default function DashboardPage() {
           className="shrink-0 text-xs text-green-400 border border-green-500/40 hover:border-green-500 hover:bg-green-500/10 px-3 py-2 transition-colors inline-flex items-center gap-2"
         >
           <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
-          chat with agent →
+          chat with agent &rarr;
         </a>
       </div>
+
+      {!address && ready && (
+        <div className="border border-green-500/30 bg-green-500/5 p-4 flex items-center justify-between text-sm">
+          <span className="text-neutral-300">connect your wallet to auto-fill the client wallet field</span>
+          <button
+            onClick={connect}
+            className="bg-green-500 hover:bg-green-400 text-black font-bold px-4 py-1.5 text-xs"
+          >
+            connect
+          </button>
+        </div>
+      )}
 
       <div className="flex flex-col gap-4">
         {[
@@ -132,7 +178,7 @@ export default function DashboardPage() {
           </label>
           <textarea
             rows={5}
-            placeholder="Describe the work in detail. Be specific — AI will generate acceptance criteria from this."
+            placeholder="Describe the work in detail. Be specific &#8212; AI will generate acceptance criteria from this."
             value={form.description}
             onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))}
             className="bg-neutral-900 border border-neutral-700 focus:border-green-500 text-neutral-200 px-4 py-2 text-sm focus:outline-none resize-none"
@@ -169,11 +215,17 @@ export default function DashboardPage() {
 
       <button
         onClick={handlePost}
-        disabled={status === "loading"}
+        disabled={status === "loading" || !canPost}
         className="bg-green-500 hover:bg-green-400 disabled:opacity-50 text-black font-bold px-6 py-3 text-sm transition-colors self-start"
       >
-        {status === "loading" ? "posting..." : "post job + lock tokens →"}
+        {status === "loading" ? "posting..." : "post job + lock tokens \u2192"}
       </button>
+
+      {!canPost && status === "idle" && (
+        <div className="text-xs text-neutral-700">
+          fill in all required fields (*) to enable posting
+        </div>
+      )}
     </div>
   );
 }

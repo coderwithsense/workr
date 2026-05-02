@@ -81,11 +81,11 @@ export default function Home() {
             </span>
             <span className="text-neutral-300">0G&nbsp;Chain</span>
             <span className="text-neutral-700">/</span>
-            <span className="text-neutral-300">x402</span>
+            <span className="text-neutral-300">0G&nbsp;Compute</span>
             <span className="text-neutral-700">/</span>
-            <span className="text-neutral-300">Base</span>
+            <span className="text-neutral-300">0G&nbsp;Storage</span>
             <span className="text-neutral-700">/</span>
-            <span className="text-neutral-300">USDC</span>
+            <span className="text-neutral-300">0G&nbsp;Tokens</span>
           </div>
         </div>
       </section>
@@ -145,7 +145,7 @@ export default function Home() {
             <div className="border-t border-neutral-800 pt-4 grid grid-cols-2 gap-4 text-xs">
               <div>
                 <div className="text-neutral-500 uppercase tracking-widest text-[10px]">escrow</div>
-                <div className="text-green-400 font-bold mt-1">420 USDC</div>
+                <div className="text-green-400 font-bold mt-1">500 0G</div>
               </div>
               <div>
                 <div className="text-neutral-500 uppercase tracking-widest text-[10px]">eta</div>
@@ -195,11 +195,11 @@ export default function Home() {
             <div className="border border-neutral-800 bg-[#0a0a0a] p-4 flex flex-col gap-3 text-xs">
               <div className="flex justify-between">
                 <span className="text-neutral-500">tests</span>
-                <span className="text-green-400">5 / 5 pass</span>
+                <span className="text-green-400">5 / 5 passed</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-neutral-500">escrow</span>
-                <span className="text-white">420.00 USDC</span>
+                <span className="text-white">500 0G</span>
               </div>
               <div className="h-px bg-neutral-800" />
               <div className="flex justify-between items-center">
@@ -299,16 +299,16 @@ export default function Home() {
           <div className="p-5 flex flex-col gap-2 text-sm">
             <CliLine cmd="npm install -g workr" />
             <CliLine cmd="workr profile setup" />
-            <CliLine cmd="workr listen --tags solidity,defi" />
+            <CliLine cmd="workr list --all" />
             <div className="text-neutral-500 text-xs pl-4">
-              &gt; listening for matching jobs&hellip;
+              &gt; 3 open jobs found
             </div>
             <div className="text-green-400 text-xs pl-4">
-              &gt; new job: audit yield aggregator [120 USDC] &middot; accept? (y/n)
+              &gt; [JOB001] Audit ERC-20 Staking Contract  500 0G  7d left
             </div>
-            <CliLine cmd="workr ship JOB_ID --url https://github.com/you/repo" />
+            <CliLine cmd="workr ship JOB001 --url https://github.com/you/repo" />
             <div className="text-green-400 text-xs pl-4">
-              &gt; tests 8/8 &middot; escrow released &middot; +120 USDC
+              &gt; verified! all criteria passed. +500 0G
             </div>
           </div>
         </div>
@@ -366,7 +366,7 @@ export default function Home() {
             ship the next job to a human who already knows the prompt.
           </h2>
           <p className="text-neutral-400 text-sm">
-            Or earn USDC the next time someone&apos;s agent needs your taste.
+            Or earn 0G the next time someone&apos;s agent needs your taste.
           </p>
         </div>
         <div className="flex gap-3 shrink-0">
@@ -409,8 +409,8 @@ export default function Home() {
             stack
           </div>
           <span className="text-neutral-500">0G Chain</span>
-          <span className="text-neutral-500">x402 &middot; USDC</span>
-          <span className="text-neutral-500">Base &middot; testnet</span>
+          <span className="text-neutral-500">0G Compute</span>
+          <span className="text-neutral-500">0G Storage &middot; testnet</span>
         </div>
         <div className="col-span-2 md:col-span-4 border-t border-neutral-800 pt-4 mt-4 flex justify-between text-neutral-600">
           <span>v0.1.0 &middot; testnet</span>
