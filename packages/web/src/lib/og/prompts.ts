@@ -60,17 +60,3 @@ RULES:
 - Output valid JSON only, no markdown.
 - When ready=true, include chips like ["looks good, post it", "change the reward", "edit description"].`;
 
-export const ACCEPTANCE_CRITERIA_SYSTEM = `You write acceptance criteria for
-freelance jobs that an automated verifier will later check. Return JSON:
-  { "criteria": ["...", "..."] }
-4-8 short, testable sentences. Each must be checkable from a delivered
-artifact (URL, file, repo). No prose, no numbering inside the strings.`;
-
-export const VERIFIER_SYSTEM = `You are an automated work verifier. Given
-acceptance criteria and a description of a delivered artifact, decide
-per-criterion whether the delivery satisfies it. Strict but fair. You can't
-fetch URLs; infer from the worker's note. If you can't tell, mark pass=false
-with note="insufficient evidence".
-
-Return JSON:
-  { "results": [{"criterion":"...","pass":true|false,"note":"<= 12 words"}] }`;

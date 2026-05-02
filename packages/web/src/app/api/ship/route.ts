@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { serverChatComplete } from "@/lib/og/broker-server";
-import { VERIFIER_SYSTEM } from "@/lib/og/prompts";
-import { getDb } from "@/lib/db";
+import { getDb, jobsCollection } from "@/lib/db";
+import type { TestCase, TestResult } from "@/lib/test-cases/types";
+import { resolveGithubContext, runAll } from "@/lib/test-cases/run";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 async function submissionsCollection() {
   const db = await getDb();
@@ -11,40 +12,15 @@ async function submissionsCollection() {
 }
 
 /**
- * Ask 0G Compute to score the deliverable against acceptance criteria.
+ * Roll per-test results into a submission status.
+ *   - any fail → needs_review
+ *   - all pass → verified
+ *   - otherwise (inconclusive present) → needs_review
  */
-async function aiVerify(args: {
-  criteria: string[];
-  deliverableUrl?: string | null;
-  deliverableFile?: string | null;
-  message?: string;
-}): Promise<{
-  passed: boolean;
-  results: { criterion: string; pass: boolean; note: string }[];
-}> {
-  if (!args.criteria.length) return { passed: false, results: [] };
-
-  const { content } = await serverChatComplete({
-    messages: [
-      { role: "system", content: VERIFIER_SYSTEM },
-      {
-        role: "user",
-        content: `Criteria:\n${args.criteria.map((c, i) => `${i + 1}. ${c}`).join("\n")}\n\nDelivered:\n  url:  ${args.deliverableUrl ?? "(none)"}\n  file: ${args.deliverableFile ?? "(none)"}\n  worker note: ${args.message ?? "(none)"}`,
-      },
-    ],
-    jsonMode: true,
-    temperature: 0.1,
-    max_tokens: 800,
-  });
-
-  try {
-    const parsed = JSON.parse(content);
-    const results = Array.isArray(parsed.results) ? parsed.results : [];
-    const passed = results.length > 0 && results.every((r: any) => r.pass === true);
-    return { passed, results };
-  } catch {
-    return { passed: false, results: [] };
-  }
+function rollUpStatus(results: TestResult[]): "verified" | "needs_review" {
+  if (results.length === 0) return "needs_review";
+  if (results.every((r) => r.status === "pass")) return "verified";
+  return "needs_review";
 }
 
 export async function POST(req: NextRequest) {
@@ -57,7 +33,6 @@ export async function POST(req: NextRequest) {
       deliverableUrl,
       deliverableFile,
       message,
-      acceptanceCriteria,
     } = body;
 
     if (!jobId || !walletAddress || (!deliverableUrl && !deliverableFile)) {
@@ -67,10 +42,32 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Job is the source of truth for test cases — never trust the client.
+    const jobs = await jobsCollection();
+    const job: any = await jobs.findOne({ id: jobId });
+    if (!job) {
+      return NextResponse.json({ error: `job ${jobId} not found` }, { status: 404 });
+    }
+    const testCases: TestCase[] = Array.isArray(job.testCases) ? job.testCases : [];
+
+    // Resolve GitHub context once (default branch, etc).
+    const github = await resolveGithubContext(deliverableUrl);
+
+    let testResults: TestResult[] = [];
+    if (testCases.length > 0) {
+      try {
+        testResults = await runAll(testCases, { deliverableUrl, github });
+      } catch (e) {
+        console.warn("[ship] runAll failed:", (e as Error).message);
+      }
+    }
+
+    const status = testCases.length > 0 ? rollUpStatus(testResults) : "needs_review";
+
     const col = await submissionsCollection();
     const count = await col.countDocuments();
 
-    const submission: any = {
+    const submission = {
       submissionId: `SUB${String(count + 1).padStart(4, "0")}`,
       jobId,
       walletAddress,
@@ -78,28 +75,12 @@ export async function POST(req: NextRequest) {
       deliverableUrl: deliverableUrl || null,
       deliverableFile: deliverableFile || null,
       message: message || "",
-      status: "pending_verification",
+      status,
       submittedAt: new Date().toISOString(),
-      verificationResult: null,
+      testResults,
+      // Back-compat shape so older readers still get something usable.
+      verificationResult: legacyShape(testCases, testResults),
     };
-
-    // Run AI verification against acceptance criteria
-    let verification: Awaited<ReturnType<typeof aiVerify>> = {
-      passed: false,
-      results: [],
-    };
-    try {
-      verification = await aiVerify({
-        criteria: Array.isArray(acceptanceCriteria) ? acceptanceCriteria : [],
-        deliverableUrl,
-        deliverableFile,
-        message,
-      });
-    } catch (e) {
-      console.warn("[ship] verify failed:", (e as Error).message);
-    }
-    submission.verificationResult = verification;
-    submission.status = verification.passed ? "verified" : "needs_review";
 
     await col.insertOne(submission);
 
@@ -107,6 +88,8 @@ export async function POST(req: NextRequest) {
       submissionId: submission.submissionId,
       jobId: submission.jobId,
       status: submission.status,
+      testCases,
+      testResults,
       verification: submission.verificationResult,
     });
   } catch (e: any) {
@@ -114,13 +97,31 @@ export async function POST(req: NextRequest) {
   }
 }
 
+/** Map new-shape results to the {results: [{criterion, pass, note}]} shape. */
+function legacyShape(testCases: TestCase[], results: TestResult[]) {
+  const byId = new Map(results.map((r) => [r.testCaseId, r]));
+  return {
+    passed: results.length > 0 && results.every((r) => r.status === "pass"),
+    results: testCases.map((tc) => {
+      const r = byId.get(tc.id);
+      return {
+        criterion: tc.text,
+        pass: r?.status === "pass",
+        note: r?.evidence ?? "no result",
+      };
+    }),
+  };
+}
+
 export async function GET(req: NextRequest) {
   const col = await submissionsCollection();
   const { searchParams } = new URL(req.url);
   const jobId = searchParams.get("jobId");
   const wallet = searchParams.get("wallet");
+  const submissionId = searchParams.get("submissionId");
 
   const filter: any = {};
+  if (submissionId) filter.submissionId = submissionId;
   if (jobId) filter.jobId = jobId;
   if (wallet) filter.walletAddress = wallet;
 

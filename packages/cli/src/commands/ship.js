@@ -60,18 +60,14 @@ export async function shipCommand(jobId, options) {
     console.log(`  Note:         ${chalk.dim(options.message)}`);
   }
 
-  // Fetch job to get acceptance criteria
+  // Fetch job to preview test cases (informational only — server reads from DB).
   const spinner = ora("Fetching job details...").start();
 
-  let acceptanceCriteria = [];
+  let testCases = [];
   try {
     const { data } = await axios.get(`${getApiUrl()}/api/jobs`);
-    const job = data.jobs.find(
-      (j) => j.id.toLowerCase() === jobId.toLowerCase()
-    );
-    if (job?.acceptanceCriteria) {
-      acceptanceCriteria = job.acceptanceCriteria;
-    }
+    const job = data.jobs.find((j) => j.id.toLowerCase() === jobId.toLowerCase());
+    if (Array.isArray(job?.testCases)) testCases = job.testCases;
     if (job) {
       spinner.succeed(`Found: ${job.title}`);
     } else {
@@ -81,19 +77,15 @@ export async function shipCommand(jobId, options) {
     spinner.warn("Could not fetch job details, proceeding anyway");
   }
 
-  if (acceptanceCriteria.length > 0) {
-    console.log(
-      chalk.dim(`\n  AI will verify against ${acceptanceCriteria.length} criteria:`)
-    );
-    acceptanceCriteria.forEach((c, i) => {
-      console.log(chalk.dim(`    ${i + 1}. ${c}`));
+  if (testCases.length > 0) {
+    console.log(chalk.dim(`\n  Will run ${testCases.length} test case${testCases.length === 1 ? "" : "s"}:`));
+    testCases.forEach((tc, i) => {
+      console.log(chalk.dim(`    ${i + 1}. ${tc.text}  ${chalk.dim(`[${tc.kind}]`)}`));
     });
     console.log();
   }
 
-  const verifySpinner = ora(
-    "Submitting + running AI verification..."
-  ).start();
+  const verifySpinner = ora("Submitting + running tests...").start();
 
   try {
     const payload = {
@@ -103,26 +95,25 @@ export async function shipCommand(jobId, options) {
       deliverableUrl: options.url || null,
       deliverableFile: options.file || null,
       message: options.message || "",
-      acceptanceCriteria,
     };
 
     const { data } = await axios.post(`${getApiUrl()}/api/ship`, payload);
 
+    const tcs = Array.isArray(data.testCases) ? data.testCases : [];
+    const trs = Array.isArray(data.testResults) ? data.testResults : [];
+    const passed = trs.filter((r) => r.status === "pass").length;
+    const failed = trs.filter((r) => r.status === "fail").length;
+    const inconclusive = trs.filter((r) => r.status === "inconclusive").length;
+
     if (data.status === "verified") {
-      verifySpinner.succeed(chalk.green.bold("Verified! All criteria passed."));
+      verifySpinner.succeed(chalk.green.bold(`Verified! ${passed}/${tcs.length} tests passed.`));
     } else if (data.status === "needs_review") {
-      verifySpinner.warn(
-        chalk.yellow("Needs review - some criteria not met")
-      );
+      verifySpinner.warn(chalk.yellow(`Needs review — ${passed}/${tcs.length} tests passed`));
     } else {
       verifySpinner.info(`Status: ${data.status}`);
     }
 
-    console.log(
-      chalk.bold.white(
-        "\n  ─── Verification Report ────────────────────\n"
-      )
-    );
+    console.log(chalk.bold.white("\n  ─── Test Results ───────────────────────────\n"));
     console.log(`  Submission:   ${chalk.cyan(data.submissionId)}`);
     console.log(`  Job:          ${chalk.cyan(data.jobId)}`);
     console.log(
@@ -133,37 +124,41 @@ export async function shipCommand(jobId, options) {
       }`
     );
 
-    if (data.verification?.results?.length) {
+    if (tcs.length > 0) {
+      const byId = new Map(trs.map((r) => [r.testCaseId, r]));
       console.log();
-      data.verification.results.forEach((r) => {
-        const icon = r.pass ? chalk.green("✓") : chalk.red("✖");
-        const note = r.note ? chalk.dim(` (${r.note})`) : "";
-        console.log(`  ${icon} ${r.criterion}${note}`);
+      tcs.forEach((tc) => {
+        const r = byId.get(tc.id);
+        const status = r?.status ?? "inconclusive";
+        const icon =
+          status === "pass" ? chalk.green("✓") :
+          status === "fail" ? chalk.red("✖") :
+                              chalk.gray("○");
+        const evidence = r?.evidence ? chalk.dim(`  · ${r.evidence}`) : "";
+        console.log(`  ${icon} ${tc.text}${evidence}`);
       });
+
+      if (failed > 0 || inconclusive > 0) {
+        console.log(
+          chalk.dim(
+            `\n  ${failed} failed, ${inconclusive} inconclusive — run \`workr status ${data.submissionId}\` for details.`,
+          ),
+        );
+      }
     }
 
-    if (data.submissionRootHash) {
-      console.log(
-        chalk.dim(`\n  Submission hash: ${data.submissionRootHash}`)
-      );
-    }
-    if (data.reportRootHash) {
-      console.log(
-        chalk.dim(`  Report hash:     ${data.reportRootHash}`)
-      );
-    }
+    const apiUrl = getApiUrl().replace(/\/$/, "");
+    console.log(chalk.dim(`\n  Full report: ${apiUrl}/submissions/${data.submissionId}\n`));
 
     if (data.status === "verified") {
       console.log(
         chalk.green(
-          `\n  Escrow release pending. Funds will be sent to ${profile.walletAddress}.\n`
-        )
+          `  Escrow release pending. Funds will be sent to ${profile.walletAddress}.\n`,
+        ),
       );
     } else {
       console.log(
-        chalk.dim(
-          `\n  The client will review your submission manually.\n`
-        )
+        chalk.dim(`  The client will review your submission manually.\n`),
       );
     }
   } catch (err) {

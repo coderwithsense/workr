@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useWallet } from "@/lib/wallet";
+import { TestResultList, TestResultSummary } from "@/components/test-cases/TestResultList";
+import type { TestCase } from "@/lib/test-cases/types";
 
 type Job = {
   id: string;
@@ -12,6 +14,7 @@ type Job = {
   status: "open" | "in_progress" | "completed";
   clientName: string;
   acceptanceCriteria?: string[];
+  testCases?: TestCase[];
 };
 
 export default function JobsPage() {
@@ -53,7 +56,6 @@ export default function JobsPage() {
           workerName: address,
           deliverableUrl: shipUrl.trim(),
           message: shipMsg.trim(),
-          acceptanceCriteria: job.acceptanceCriteria || [],
         }),
       });
       const data = await res.json();
@@ -139,9 +141,9 @@ export default function JobsPage() {
                     <span className="text-xs bg-green-500/10 text-green-400 border border-green-500/20 px-2 py-0.5">
                       {job.status}
                     </span>
-                    {job.acceptanceCriteria && job.acceptanceCriteria.length > 0 && (
+                    {((job.testCases?.length ?? job.acceptanceCriteria?.length ?? 0) > 0) && (
                       <span className="text-[10px] text-neutral-600 border border-neutral-800 px-1.5 py-0.5">
-                        {job.acceptanceCriteria.length} criteria
+                        {job.testCases?.length ?? job.acceptanceCriteria!.length} test{(job.testCases?.length ?? job.acceptanceCriteria!.length) === 1 ? "" : "s"}
                       </span>
                     )}
                   </div>
@@ -208,30 +210,38 @@ export default function JobsPage() {
                 </div>
               ) : (
                 <div className="flex flex-col gap-3">
-                  <div className="text-green-400 font-bold text-sm">
-                    {shipResult.status === "verified" ? "verified! all tests passed." : "submitted for review"}
+                  <div className={shipResult.status === "verified" ? "text-green-400 font-bold text-sm" : "text-yellow-400 font-bold text-sm"}>
+                    {shipResult.status === "verified" ? "verified! all tests passed." : "submitted \u2014 needs review"}
                   </div>
                   <div className="text-xs text-neutral-400">
-                    Submission ID: <span className="text-green-400 font-mono">{shipResult.submissionId}</span>
+                    submission id: <span className="text-green-400 font-mono">{shipResult.submissionId}</span>
                   </div>
-                  {shipResult.verification?.results?.length > 0 && (
-                    <div className="flex flex-col gap-1.5 mt-1">
-                      {shipResult.verification.results.map((r: any, i: number) => (
-                        <div key={i} className="flex items-start gap-2 text-xs">
-                          <span className={r.pass ? "text-green-400" : "text-red-400"}>
-                            {r.pass ? "\u2713" : "\u2717"}
-                          </span>
-                          <span className="text-neutral-400">{r.criterion}</span>
-                        </div>
-                      ))}
-                    </div>
+                  {shipResult.testCases?.length > 0 && (
+                    <>
+                      <TestResultSummary
+                        testCases={shipResult.testCases}
+                        testResults={shipResult.testResults || []}
+                      />
+                      <TestResultList
+                        testCases={shipResult.testCases}
+                        testResults={shipResult.testResults || []}
+                      />
+                    </>
                   )}
-                  <button
-                    onClick={closeModal}
-                    className="mt-2 text-xs border border-neutral-700 hover:border-green-500 text-neutral-400 hover:text-green-400 px-3 py-1.5 self-start transition-colors"
-                  >
-                    close
-                  </button>
+                  <div className="flex gap-2 mt-2">
+                    <a
+                      href={`/submissions/${shipResult.submissionId}`}
+                      className="text-xs border border-green-500/40 text-green-400 hover:bg-green-500/10 hover:border-green-500 px-3 py-1.5 transition-colors"
+                    >
+                      view full report &rarr;
+                    </a>
+                    <button
+                      onClick={closeModal}
+                      className="text-xs border border-neutral-700 hover:border-green-500 text-neutral-400 hover:text-green-400 px-3 py-1.5 transition-colors"
+                    >
+                      close
+                    </button>
+                  </div>
                 </div>
               )
             ) : (
@@ -246,7 +256,7 @@ export default function JobsPage() {
 
                 <div className="flex flex-col gap-1">
                   <label className="text-[10px] tracking-widest uppercase text-neutral-600">
-                    deliverable url *
+                    public github repo url *
                   </label>
                   <input
                     type="url"
@@ -255,6 +265,9 @@ export default function JobsPage() {
                     placeholder="https://github.com/you/repo"
                     className="bg-neutral-900 border border-neutral-700 focus:border-green-500 text-neutral-200 px-3 py-2 text-sm focus:outline-none"
                   />
+                  <span className="text-[10px] text-neutral-600">
+                    private repos coming soon · use a public repo for now
+                  </span>
                 </div>
 
                 <div className="flex flex-col gap-1">
