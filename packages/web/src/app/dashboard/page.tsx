@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useWallet, shortAddr } from "@/lib/wallet";
+import { CriterionAuthor } from "@/components/test-cases/CriterionAuthor";
+import type { TestCase } from "@/lib/test-cases/types";
 
 const SKILLS = [
   "solidity", "frontend", "backend", "devops",
@@ -22,6 +24,7 @@ export default function DashboardPage() {
   });
   const [status, setStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
   const [result, setResult] = useState<any>(null);
+  const [testCases, setTestCases] = useState<TestCase[]>([]);
 
   // Auto-fill wallet from connected wallet
   useEffect(() => {
@@ -40,12 +43,17 @@ export default function DashboardPage() {
   }
 
   async function handlePost() {
+    if (testCases.length === 0) {
+      setStatus("error");
+      setResult({ error: "add at least one test case before posting" });
+      return;
+    }
     setStatus("loading");
     try {
       const res = await fetch("/api/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify({ ...form, testCases }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed");
@@ -57,8 +65,14 @@ export default function DashboardPage() {
     }
   }
 
-  const canPost = form.title && form.description && form.skills.length > 0 &&
-    form.reward && form.deadline && form.clientName && form.clientWallet;
+  const canFillTestCases = !!(form.title && form.description && form.skills.length > 0);
+  const canPost =
+    canFillTestCases &&
+    !!form.reward &&
+    !!form.deadline &&
+    !!form.clientName &&
+    !!form.clientWallet &&
+    testCases.length > 0;
 
   if (status === "success" && result) {
     return (
@@ -82,14 +96,14 @@ export default function DashboardPage() {
               <span className="text-neutral-500 w-24">status</span>
               <span className="text-neutral-200">{result.job?.status}</span>
             </div>
-            {result.job?.acceptanceCriteria?.length > 0 && (
+            {result.job?.testCases?.length > 0 && (
               <div className="mt-2 flex flex-col gap-1">
                 <span className="text-neutral-500 text-xs uppercase tracking-widest">
-                  AI-generated acceptance criteria
+                  test cases ({result.job.testCases.length})
                 </span>
-                {result.job.acceptanceCriteria.map((c: string, i: number) => (
-                  <span key={i} className="text-xs text-neutral-400 pl-2">
-                    {i + 1}. {c}
+                {result.job.testCases.map((tc: TestCase, i: number) => (
+                  <span key={tc.id} className="text-xs text-neutral-400 pl-2">
+                    {i + 1}. {tc.text}
                   </span>
                 ))}
               </div>
@@ -108,7 +122,7 @@ export default function DashboardPage() {
           </a>
         </div>
         <button
-          onClick={() => { setStatus("idle"); setResult(null); setForm({ title: "", description: "", skills: [], reward: "", deadline: "", clientName: "", clientWallet: address || "" }); }}
+          onClick={() => { setStatus("idle"); setResult(null); setTestCases([]); setForm({ title: "", description: "", skills: [], reward: "", deadline: "", clientName: "", clientWallet: address || "" }); }}
           className="text-sm text-neutral-500 hover:text-neutral-300 self-start transition-colors"
         >
           &larr; post another job
@@ -207,6 +221,24 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      {/* test cases \u2014 show once basic spec is in so the AI suggester has context */}
+      <div className={canFillTestCases ? "" : "opacity-50 pointer-events-none"}>
+        {!canFillTestCases && (
+          <div className="text-[11px] text-neutral-700 mb-2">
+            fill in title, description, and skills above to start adding test cases
+          </div>
+        )}
+        <CriterionAuthor
+          testCases={testCases}
+          onChange={setTestCases}
+          jobContext={{
+            title: form.title,
+            description: form.description,
+            skills: form.skills,
+          }}
+        />
+      </div>
+
       {status === "error" && result?.error && (
         <div className="text-sm px-4 py-3 border border-red-500/30 text-red-400 bg-red-500/10">
           {result.error}
@@ -218,12 +250,16 @@ export default function DashboardPage() {
         disabled={status === "loading" || !canPost}
         className="bg-green-500 hover:bg-green-400 disabled:opacity-50 text-black font-bold px-6 py-3 text-sm transition-colors self-start"
       >
-        {status === "loading" ? "posting..." : "post job + lock tokens \u2192"}
+        {status === "loading"
+          ? "posting..."
+          : testCases.length === 0
+          ? "add a test case to enable posting"
+          : `post job with ${testCases.length} test case${testCases.length === 1 ? "" : "s"} \u2192`}
       </button>
 
       {!canPost && status === "idle" && (
         <div className="text-xs text-neutral-700">
-          fill in all required fields (*) to enable posting
+          fill in all required fields (*) and at least one test case
         </div>
       )}
     </div>

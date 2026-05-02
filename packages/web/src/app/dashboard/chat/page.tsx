@@ -9,6 +9,8 @@ import {
   type ChatMessage as OgMsg,
 } from "@/lib/og/broker-client";
 import { POSTING_AGENT_SYSTEM } from "@/lib/og/prompts";
+import { CriterionAuthor } from "@/components/test-cases/CriterionAuthor";
+import type { TestCase } from "@/lib/test-cases/types";
 
 type Role = "agent" | "user";
 type Msg = { id: string; role: Role; text: string; chips?: string[] };
@@ -60,6 +62,7 @@ export default function ChatJobPage() {
   const [posting, setPosting] = useState(false);
   const [postedId, setPostedId] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [testCases, setTestCases] = useState<TestCase[]>([]);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -234,13 +237,17 @@ export default function ChatJobPage() {
   }
 
   async function handlePost() {
+    if (testCases.length === 0) {
+      setErr("add at least one test case before posting");
+      return;
+    }
     setPosting(true);
     setErr(null);
     try {
       const res = await fetch("/api/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(draft),
+        body: JSON.stringify({ ...draft, testCases }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to post");
@@ -269,6 +276,7 @@ export default function ChatJobPage() {
     setDraft(EMPTY);
     setPostedId(null);
     setErr(null);
+    setTestCases([]);
   }
 
   /* progress bar */
@@ -468,10 +476,15 @@ export default function ChatJobPage() {
             {isReady(draft) && !postedId && (
               <button
                 onClick={handlePost}
-                disabled={posting}
-                className="mt-5 w-full bg-green-500 hover:bg-green-400 disabled:opacity-50 text-black font-bold py-2.5 text-sm transition-colors"
+                disabled={posting || testCases.length === 0}
+                title={testCases.length === 0 ? "add at least one test case below" : undefined}
+                className="mt-5 w-full bg-green-500 hover:bg-green-400 disabled:opacity-50 disabled:cursor-not-allowed text-black font-bold py-2.5 text-sm transition-colors"
               >
-                {posting ? "posting..." : "post job + lock tokens \u2192"}
+                {posting
+                  ? "posting..."
+                  : testCases.length === 0
+                  ? "add test cases below \u2193"
+                  : `post job with ${testCases.length} test case${testCases.length === 1 ? "" : "s"} \u2192`}
               </button>
             )}
 
@@ -514,6 +527,21 @@ export default function ChatJobPage() {
           )}
         </div>
       </div>
+
+      {/* test cases authoring — appears once the spec is ready */}
+      {isReady(draft) && !postedId && (
+        <div className="border border-neutral-800 bg-neutral-900/40 p-5">
+          <CriterionAuthor
+            testCases={testCases}
+            onChange={setTestCases}
+            jobContext={{
+              title: draft.title,
+              description: draft.description,
+              skills: draft.skills,
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

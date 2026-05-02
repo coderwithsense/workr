@@ -1,38 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
 import { jobsCollection } from "@/lib/db";
-import { serverChatComplete } from "@/lib/og/broker-server";
-import { ACCEPTANCE_CRITERIA_SYSTEM } from "@/lib/og/prompts";
+import { parseClassifyResult, newTestCaseId, withId } from "@/lib/test-cases/validate";
+import type { TestCase } from "@/lib/test-cases/types";
 
 export const runtime = "nodejs";
 
 /* ─── helpers ─── */
 
-async function generateAcceptanceCriteria(spec: {
-  title: string;
-  description: string;
-  skills: string[];
-  reward: number;
-}): Promise<string[]> {
-  const { content } = await serverChatComplete({
-    messages: [
-      { role: "system", content: ACCEPTANCE_CRITERIA_SYSTEM },
-      {
-        role: "user",
-        content: `Title: ${spec.title}\nDescription: ${spec.description}\nSkills: ${spec.skills.join(", ")}\nReward: ${spec.reward} 0G`,
-      },
-    ],
-    jsonMode: true,
-    temperature: 0.3,
-    max_tokens: 500,
-  });
-  try {
-    const parsed = JSON.parse(content);
-    if (Array.isArray(parsed.criteria)) return parsed.criteria.filter((x: unknown) => typeof x === "string");
-    if (Array.isArray(parsed)) return parsed.filter((x: unknown) => typeof x === "string");
-    return [];
-  } catch {
-    return [];
+/**
+ * Validate an array of test cases coming from the client. We trust nothing;
+ * each entry is re-shaped through the same parser the classifier route uses.
+ * Invalid entries are dropped silently.
+ */
+function sanitizeTestCases(raw: unknown): TestCase[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TestCase[] = [];
+  for (const item of raw) {
+    // Re-use the classify validator by treating each entry as an accepted result.
+    const parsed = parseClassifyResult({ ok: true, testCase: item });
+    if (parsed?.ok) {
+      const id = typeof (item as any)?.id === "string" ? (item as any).id : newTestCaseId();
+      out.push(withId(parsed.testCase, id));
+    }
   }
+  // Hard cap at 10 to keep verification cost bounded.
+  return out.slice(0, 10);
 }
 
 /** Seed jobs that are inserted once if the collection is empty. */
@@ -110,16 +102,24 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { title, description, skills, reward, deadline, clientName, clientWallet } = body;
+    const { title, description, skills, reward, deadline, clientName, clientWallet, testCases } = body;
 
     if (!title || !description || !skills?.length || !reward || !deadline || !clientName || !clientWallet) {
       return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
     }
 
+    const sanitized = sanitizeTestCases(testCases);
+    if (sanitized.length === 0) {
+      return NextResponse.json(
+        { error: "At least one test case is required" },
+        { status: 400 },
+      );
+    }
+
     const col = await jobsCollection();
     const count = await col.countDocuments();
 
-    const baseJob = {
+    const newJob = {
       id: `JOB${String(count + 1).padStart(3, "0")}`,
       title,
       description,
@@ -130,22 +130,11 @@ export async function POST(req: NextRequest) {
       clientName,
       clientWallet,
       createdAt: new Date().toISOString(),
+      testCases: sanitized,
+      // Derived for back-compat with anything that still reads acceptanceCriteria.
+      acceptanceCriteria: sanitized.map((tc) => tc.text),
     };
 
-    // Best-effort: ask 0G Compute for acceptance criteria.
-    let acceptanceCriteria: string[] = [];
-    try {
-      acceptanceCriteria = await generateAcceptanceCriteria({
-        title,
-        description,
-        skills,
-        reward: Number(reward),
-      });
-    } catch (e) {
-      console.warn("[jobs] acceptance criteria gen failed:", (e as Error).message);
-    }
-
-    const newJob = { ...baseJob, acceptanceCriteria };
     await col.insertOne(newJob);
 
     return NextResponse.json({ job: newJob }, { status: 201 });
