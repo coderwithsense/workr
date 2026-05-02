@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { jobsCollection } from "@/lib/db";
 import { parseClassifyResult, newTestCaseId, withId } from "@/lib/test-cases/validate";
 import type { TestCase } from "@/lib/test-cases/types";
+import { verifyWalletSignature } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
@@ -102,10 +103,19 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { title, description, skills, reward, deadline, clientName, clientWallet, testCases } = body;
+    const { title, description, skills, reward, deadline, clientName, clientWallet, testCases, signature, signedAt } = body;
 
     if (!title || !description || !skills?.length || !reward || !deadline || !clientName || !clientWallet) {
       return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+    }
+
+    // Verify wallet ownership
+    if (!signature || !signedAt) {
+      return NextResponse.json({ error: "Wallet signature required. Connect your wallet and sign the request." }, { status: 401 });
+    }
+    const authResult = verifyWalletSignature(clientWallet, signature, signedAt, "post-job");
+    if (!authResult.ok) {
+      return NextResponse.json({ error: `Wallet verification failed: ${authResult.reason}` }, { status: 403 });
     }
 
     const sanitized = sanitizeTestCases(testCases);

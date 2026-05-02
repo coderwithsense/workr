@@ -8,6 +8,7 @@ import {
   getSavedProvider,
   type ChatMessage as OgMsg,
 } from "@/lib/og/broker-client";
+import { signWalletAction } from "@/lib/auth-client";
 import { POSTING_AGENT_SYSTEM } from "@/lib/og/prompts";
 import { CriterionAuthor } from "@/components/test-cases/CriterionAuthor";
 import type { TestCase } from "@/lib/test-cases/types";
@@ -241,13 +242,25 @@ export default function ChatJobPage() {
       setErr("add at least one test case before posting");
       return;
     }
+    if (!signer) {
+      setErr("connect your wallet to sign the job posting");
+      return;
+    }
     setPosting(true);
     setErr(null);
     try {
+      // Sign with wallet to prove ownership
+      const proof = await signWalletAction(signer, "post-job");
+
       const res = await fetch("/api/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...draft, testCases }),
+        body: JSON.stringify({
+          ...draft,
+          testCases,
+          signature: proof.signature,
+          signedAt: proof.signedAt,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to post");

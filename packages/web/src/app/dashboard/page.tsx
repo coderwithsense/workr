@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useWallet, shortAddr } from "@/lib/wallet";
+import { signWalletAction } from "@/lib/auth-client";
 import { CriterionAuthor } from "@/components/test-cases/CriterionAuthor";
 import type { TestCase } from "@/lib/test-cases/types";
 
@@ -11,7 +12,7 @@ const SKILLS = [
 ];
 
 export default function DashboardPage() {
-  const { address, connect, ready } = useWallet();
+  const { address, signer, connect, ready } = useWallet();
 
   const [form, setForm] = useState({
     title: "",
@@ -48,12 +49,25 @@ export default function DashboardPage() {
       setResult({ error: "add at least one test case before posting" });
       return;
     }
+    if (!signer) {
+      setStatus("error");
+      setResult({ error: "connect your wallet to sign the job posting" });
+      return;
+    }
     setStatus("loading");
     try {
+      // Sign with wallet to prove ownership
+      const proof = await signWalletAction(signer, "post-job");
+
       const res = await fetch("/api/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...form, testCases }),
+        body: JSON.stringify({
+          ...form,
+          testCases,
+          signature: proof.signature,
+          signedAt: proof.signedAt,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed");

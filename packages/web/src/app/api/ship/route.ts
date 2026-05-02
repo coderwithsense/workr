@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDb, jobsCollection } from "@/lib/db";
 import type { TestCase, TestResult } from "@/lib/test-cases/types";
 import { resolveGithubContext, runAll } from "@/lib/test-cases/run";
+import { verifyWalletSignature } from "@/lib/auth";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -33,12 +34,29 @@ export async function POST(req: NextRequest) {
       deliverableUrl,
       deliverableFile,
       message,
+      signature,
+      signedAt,
     } = body;
 
     if (!jobId || !walletAddress || (!deliverableUrl && !deliverableFile)) {
       return NextResponse.json(
         { error: "jobId, walletAddress, and a deliverable (url or file) are required" },
         { status: 400 },
+      );
+    }
+
+    // Verify wallet ownership
+    if (!signature || !signedAt) {
+      return NextResponse.json(
+        { error: "Wallet signature required. Connect your wallet and sign the request." },
+        { status: 401 },
+      );
+    }
+    const authResult = verifyWalletSignature(walletAddress, signature, signedAt, "ship-work");
+    if (!authResult.ok) {
+      return NextResponse.json(
+        { error: `Wallet verification failed: ${authResult.reason}` },
+        { status: 403 },
       );
     }
 

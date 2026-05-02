@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useWallet } from "@/lib/wallet";
+import { signWalletAction } from "@/lib/auth-client";
 import { TestResultList, TestResultSummary } from "@/components/test-cases/TestResultList";
 import type { TestCase } from "@/lib/test-cases/types";
 
@@ -18,7 +19,7 @@ type Job = {
 };
 
 export default function JobsPage() {
-  const { address } = useWallet();
+  const { address, signer } = useWallet();
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("");
@@ -44,9 +45,12 @@ export default function JobsPage() {
     : jobs;
 
   async function handleShip(job: Job) {
-    if (!address || !shipUrl.trim()) return;
+    if (!address || !signer || !shipUrl.trim()) return;
     setShipping(true);
     try {
+      // Sign with wallet to prove ownership
+      const proof = await signWalletAction(signer, "ship-work");
+
       const res = await fetch("/api/ship", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -56,6 +60,8 @@ export default function JobsPage() {
           workerName: address,
           deliverableUrl: shipUrl.trim(),
           message: shipMsg.trim(),
+          signature: proof.signature,
+          signedAt: proof.signedAt,
         }),
       });
       const data = await res.json();
