@@ -20,18 +20,46 @@ export default function DashboardPage() {
     skills: [] as string[],
     reward: "",
     deadline: "",
-    clientName: "",
-    clientWallet: "",
   });
+  const [profileName, setProfileName] = useState<string | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
   const [status, setStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
   const [result, setResult] = useState<any>(null);
   const [testCases, setTestCases] = useState<TestCase[]>([]);
 
-  // Auto-fill wallet from connected wallet
+  // Fetch profile name when wallet connects
   useEffect(() => {
-    if (address && !form.clientWallet) {
-      setForm((f) => ({ ...f, clientWallet: address }));
+    if (!address) {
+      setProfileName(null);
+      return;
     }
+    setProfileLoading(true);
+    fetch(`/api/profile?wallet=${address}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.profile?.name) {
+          setProfileName(d.profile.name);
+        } else {
+          // Server cache empty (e.g. after restart) - try localStorage
+          try {
+            const raw = localStorage.getItem(`workr:profile:${address.toLowerCase()}`);
+            if (raw) {
+              const stashed = JSON.parse(raw);
+              if (stashed.name) {
+                setProfileName(stashed.name);
+                // Re-seed server cache so it works for subsequent requests
+                fetch("/api/profile/cache", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ profile: stashed, txHash: stashed.lastTxHash || null }),
+                }).catch(() => {});
+              }
+            }
+          } catch { /* SSR / parse error - ignore */ }
+        }
+      })
+      .catch(() => setProfileName(null))
+      .finally(() => setProfileLoading(false));
   }, [address]);
 
   function toggleSkill(skill: string) {
@@ -49,9 +77,14 @@ export default function DashboardPage() {
       setResult({ error: "add at least one test case before posting" });
       return;
     }
-    if (!signer) {
+    if (!address || !signer) {
       setStatus("error");
       setResult({ error: "connect your wallet to sign the job posting" });
+      return;
+    }
+    if (!profileName) {
+      setStatus("error");
+      setResult({ error: "set up your profile first (go to /profile)" });
       return;
     }
     setStatus("loading");
@@ -64,6 +97,8 @@ export default function DashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...form,
+          clientName: profileName,
+          clientWallet: address,
           testCases,
           signature: proof.signature,
           signedAt: proof.signedAt,
@@ -80,13 +115,7 @@ export default function DashboardPage() {
   }
 
   const canFillTestCases = !!(form.title && form.description && form.skills.length > 0);
-  const canPost =
-    canFillTestCases &&
-    !!form.reward &&
-    !!form.deadline &&
-    !!form.clientName &&
-    !!form.clientWallet &&
-    testCases.length > 0;
+  const canPost = canFillTestCases && form.reward && form.deadline && address && profileName && testCases.length > 0;
 
   if (status === "success" && result) {
     return (
@@ -136,7 +165,7 @@ export default function DashboardPage() {
           </a>
         </div>
         <button
-          onClick={() => { setStatus("idle"); setResult(null); setTestCases([]); setForm({ title: "", description: "", skills: [], reward: "", deadline: "", clientName: "", clientWallet: address || "" }); }}
+          onClick={() => { setStatus("idle"); setResult(null); setTestCases([]); setForm({ title: "", description: "", skills: [], reward: "", deadline: "" }); }}
           className="text-sm text-neutral-500 hover:text-neutral-300 self-start transition-colors"
         >
           &larr; post another job
@@ -167,8 +196,8 @@ export default function DashboardPage() {
       </div>
 
       {!address && ready && (
-        <div className="border border-green-500/30 bg-green-500/5 p-4 flex items-center justify-between text-sm">
-          <span className="text-neutral-300">connect your wallet to auto-fill the client wallet field</span>
+        <div className="border border-yellow-500/30 bg-yellow-500/5 p-4 flex items-center justify-between text-sm">
+          <span className="text-neutral-300">connect your wallet to post a job</span>
           <button
             onClick={connect}
             className="bg-green-500 hover:bg-green-400 text-black font-bold px-4 py-1.5 text-xs"
@@ -178,11 +207,39 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {address && !profileName && !profileLoading && (
+        <div className="border border-yellow-500/30 bg-yellow-500/5 p-4 flex items-center justify-between text-sm">
+          <span className="text-neutral-300">set up your profile before posting</span>
+          <a
+            href="/profile"
+            className="bg-green-500 hover:bg-green-400 text-black font-bold px-4 py-1.5 text-xs"
+          >
+            setup profile &rarr;
+          </a>
+        </div>
+      )}
+
+      {/* Identity (locked from wallet + profile) */}
+      {address && (
+        <div className="border border-neutral-800 bg-neutral-900/40 p-4 flex flex-col gap-2">
+          <div className="text-[10px] tracking-widest uppercase text-neutral-600">posting as</div>
+          <div className="flex items-center gap-4">
+            <div className="flex items-center gap-2">
+              <span className="w-1.5 h-1.5 rounded-full bg-green-400" />
+              <span className="text-green-400 text-sm font-bold">
+                {profileLoading ? "loading..." : profileName || "unnamed"}
+              </span>
+            </div>
+            <span className="text-neutral-700">/</span>
+            <span className="text-neutral-400 text-xs font-mono">{shortAddr(address)}</span>
+            <span className="ml-auto text-[10px] text-neutral-700 border border-neutral-800 px-1.5 py-0.5">locked</span>
+          </div>
+        </div>
+      )}
+
       <div className="flex flex-col gap-4">
         {[
           { label: "job title *", key: "title", placeholder: "Audit my ERC-20 staking contract" },
-          { label: "your name *", key: "clientName", placeholder: "anon_protocol" },
-          { label: "your wallet *", key: "clientWallet", placeholder: "0x..." },
           { label: "reward (0G tokens) *", key: "reward", placeholder: "500" },
           { label: "deadline *", key: "deadline", type: "date" },
         ].map((f) => (

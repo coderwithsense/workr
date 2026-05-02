@@ -48,6 +48,7 @@ export default function ChatJobPage() {
 
   const [broker, setBroker] = useState<any>(null);
   const [providerAddr, setProviderAddr] = useState<string | null>(null);
+  const [profileName, setProfileName] = useState<string | null>(null);
 
   const [messages, setMessages] = useState<Msg[]>([
     {
@@ -85,6 +86,37 @@ export default function ChatJobPage() {
     setProviderAddr(getSavedProvider());
   }, []);
 
+  // Fetch profile name when wallet connects
+  useEffect(() => {
+    if (!address) {
+      setProfileName(null);
+      return;
+    }
+    fetch(`/api/profile?wallet=${address}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.profile?.name) {
+          setProfileName(d.profile.name);
+        } else {
+          try {
+            const raw = localStorage.getItem(`workr:profile:${address.toLowerCase()}`);
+            if (raw) {
+              const stashed = JSON.parse(raw);
+              if (stashed.name) {
+                setProfileName(stashed.name);
+                fetch("/api/profile/cache", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ profile: stashed, txHash: stashed.lastTxHash || null }),
+                }).catch(() => {});
+              }
+            }
+          } catch { /* ignore */ }
+        }
+      })
+      .catch(() => setProfileName(null));
+  }, [address]);
+
   useEffect(() => {
     if (!signer) {
       setBroker(null);
@@ -95,7 +127,17 @@ export default function ChatJobPage() {
       .then((b) => {
         if (!cancelled) setBroker(b);
       })
-      .catch((e: any) => setErr(e.message));
+      .catch((e: any) => {
+        // Don't show raw blockchain errors - translate to user-friendly messages
+        const msg = e.message || "";
+        if (msg.includes("Sub-account not found") || msg.includes("transfer-fund")) {
+          setErr("inference_not_funded");
+        } else if (msg.includes("provider") || msg.includes("ledger")) {
+          setErr("inference_setup_needed");
+        } else {
+          setErr(msg);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -203,8 +245,17 @@ export default function ChatJobPage() {
 
       pushMsg("agent", replyText, chips);
     } catch (e: any) {
-      setErr(e.message);
-      pushMsg("agent", "couldn't reach the inference provider. make sure you've set up a provider on your profile page.", ["go to profile", "try again"]);
+      const msg = e.message || "";
+      if (msg.includes("Sub-account") || msg.includes("transfer-fund") || msg.includes("unsettled")) {
+        setErr("inference_not_funded");
+        pushMsg("agent", "your inference account isn't funded yet. head to your profile page and complete the inference setup (deposit funds + select a provider) first.", ["go to profile", "try again"]);
+      } else if (msg.includes("provider") || msg.includes("No provider")) {
+        setErr("inference_setup_needed");
+        pushMsg("agent", "no inference provider selected. go to your profile page and pick a provider under 'inference setup'.", ["go to profile", "try again"]);
+      } else {
+        setErr(msg);
+        pushMsg("agent", "something went wrong with the AI. this might be a temporary issue with the inference provider.", ["go to profile", "try again"]);
+      }
     } finally {
       setBusy(false);
     }
@@ -257,6 +308,8 @@ export default function ChatJobPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...draft,
+          clientName: profileName || address,
+          clientWallet: address,
           testCases,
           signature: proof.signature,
           signedAt: proof.signedAt,
@@ -482,8 +535,8 @@ export default function ChatJobPage() {
               />
               <Field label="reward (0G)" value={draft.reward} editable={isReady(draft) && !postedId} onChange={(v) => setDraft((d) => ({ ...d, reward: v }))} />
               <Field label="deadline" value={draft.deadline} editable={isReady(draft) && !postedId} onChange={(v) => setDraft((d) => ({ ...d, deadline: v }))} />
-              <Field label="client" value={draft.clientName} editable={isReady(draft) && !postedId} onChange={(v) => setDraft((d) => ({ ...d, clientName: v }))} />
-              <Field label="wallet" value={draft.clientWallet} editable={isReady(draft) && !postedId} onChange={(v) => setDraft((d) => ({ ...d, clientWallet: v }))} />
+              <Field label="client" value={profileName || shortAddr(address)} editable={false} onChange={() => {}} />
+              <Field label="wallet" value={shortAddr(address)} editable={false} onChange={() => {}} />
             </div>
 
             {isReady(draft) && !postedId && (
@@ -518,8 +571,30 @@ export default function ChatJobPage() {
             )}
 
             {err && (
-              <div className="mt-4 text-xs px-3 py-2 border border-red-500/30 text-red-400 bg-red-500/10">
-                {err}
+              <div className="mt-4 border border-red-500/30 bg-red-500/10 p-3 flex flex-col gap-2">
+                {err === "inference_not_funded" ? (
+                  <>
+                    <div className="text-xs text-red-400 font-bold">inference not funded</div>
+                    <div className="text-[11px] text-red-400/80 leading-relaxed">
+                      your 0G Compute sub-account needs funds before the AI agent can respond. go to your profile and complete the inference setup.
+                    </div>
+                    <a href="/profile" className="text-[11px] text-green-400 hover:text-green-300 underline self-start">
+                      go to profile &rarr;
+                    </a>
+                  </>
+                ) : err === "inference_setup_needed" ? (
+                  <>
+                    <div className="text-xs text-red-400 font-bold">inference not configured</div>
+                    <div className="text-[11px] text-red-400/80 leading-relaxed">
+                      select an inference provider and fund your ledger on the profile page.
+                    </div>
+                    <a href="/profile" className="text-[11px] text-green-400 hover:text-green-300 underline self-start">
+                      go to profile &rarr;
+                    </a>
+                  </>
+                ) : (
+                  <div className="text-xs text-red-400 break-all">{err}</div>
+                )}
               </div>
             )}
           </div>
