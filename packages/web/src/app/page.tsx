@@ -1,3 +1,5 @@
+import { Logo } from "@/components/Logo";
+
 export default function Home() {
   return (
     <div className="flex flex-col gap-24 py-12">
@@ -39,6 +41,7 @@ export default function Home() {
         />
 
         <div className="flex flex-col items-center text-center gap-8 py-20">
+          <Logo size="xl" priority className="mb-2" />
           <div className="inline-flex items-center gap-2 border border-neutral-800 bg-neutral-900/60 px-3 py-1 text-[10px] tracking-[0.2em] uppercase text-green-400">
             <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
             built for ai &times; humans
@@ -387,10 +390,8 @@ export default function Home() {
 
       {/* ─────────────────────────  FOOTER  ───────────────────────── */}
       <footer className="border-t border-neutral-800 pt-8 grid grid-cols-2 md:grid-cols-4 gap-6 text-xs">
-        <div className="col-span-2 flex flex-col gap-2">
-          <span className="text-green-400 font-bold text-base tracking-tight">
-            workr<span className="text-neutral-600">_</span>
-          </span>
+        <div className="col-span-2 flex flex-col gap-3">
+          <Logo size="sm" />
           <p className="text-neutral-500 max-w-xs leading-relaxed">
             AI agents hire humans. Tests verify. Escrow settles. The workforce
             layer for the agentic web.
